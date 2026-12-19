@@ -1,0 +1,1308 @@
+/* RPG Studio — 现代游戏修改器视觉体系（原生融合自在法工作台主题 Token，零横向溢出） */
+
+.jz-rpg {
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  gap: 14px;
+}
+
+.jz-rpg *,
+.jz-rpg *::before,
+.jz-rpg *::after {
+  box-sizing: border-box;
+}
+
+.jz-rpg > *,
+.jz-rpg section,
+.jz-rpg details,
+.jz-rpg .jz-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.jz-rpg [hidden],
+.jz-rpg p:empty,
+.jz-rpg pre:empty {
+  display: none;
+}
+
+.jz-rpg .jz-card {
+  padding: 16px 18px;
+  margin-bottom: 0;
+}
+
+.jz-rpg .jz-card button + button {
+  margin-inline-start: 0;
+}
+
+.jz-rpg button:focus-visible,
+.jz-rpg input:focus-visible,
+.jz-rpg select:focus-visible,
+.jz-rpg summary:focus-visible {
+  outline: 2px solid var(--primary, var(--accent));
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------
+   顶栏与安全锁胶囊
+   ------------------------------------------------------------------ */
+
+.jz-rpg-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-topbar-brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.jz-rpg-brand-mark {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 16%, var(--elevated));
+  border: 1px solid var(--control-border, var(--grid));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--grid));
+  color: var(--primary, var(--accent));
+  font-size: 14px;
+  line-height: 1;
+}
+
+.jz-rpg-brand-mark svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.jz-rpg-topbar-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.jz-rpg-topbar-meta,
+.jz-rpg-topbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jz-rpg-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  letter-spacing: 0.03em;
+  border-radius: 999px;
+  background: var(--elevated);
+  color: var(--accent);
+  border: 1px solid var(--control-border, var(--grid));
+  white-space: nowrap;
+}
+
+.jz-rpg-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--control-border, var(--grid));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
+}
+
+.jz-rpg-lock-btn:enabled:hover {
+  border-color: var(--primary, var(--accent));
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 12%, var(--elevated));
+}
+
+.jz-rpg-lock-btn:enabled:active {
+  transform: scale(0.98);
+}
+
+.jz-rpg-lock-btn.is-unlocked {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.jz-rpg-lock-btn.is-unlocked:enabled:hover {
+  background: var(--primary, var(--accent));
+  filter: brightness(1.06);
+}
+
+.jz-rpg-lock-btn.is-readonly,
+.jz-rpg-lock-btn:disabled {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--surface);
+  opacity: 0.78;
+  cursor: not-allowed;
+}
+
+/* 兼容既有顶栏与次级页签类 */
+
+.jz-rpg-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.jz-rpg-mode-bar,
+.jz-rpg-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.jz-rpg-mode-bar button,
+.jz-rpg-subtabs button {
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--control-border, var(--grid));
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.jz-rpg-mode-bar button:enabled:hover,
+.jz-rpg-subtabs button:enabled:hover {
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-mode-bar button[aria-selected="true"],
+.jz-rpg-subtabs button[aria-selected="true"] {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-subtabs {
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-arm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.jz-rpg-arm-details {
+  flex: 1 1 100%;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--grid);
+}
+
+.jz-rpg-arm-details summary {
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.jz-rpg .jz-badge {
+  white-space: nowrap;
+}
+
+.jz-rpg-badge-armed {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-badge-warn {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.jz-rpg-badge-on {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-badge-off {
+  color: var(--muted);
+}
+
+.jz-rpg-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------
+   通知、报错与带撤销按钮的 Toast 条
+   ------------------------------------------------------------------ */
+
+.jz-rpg-toast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 15px;
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border: 1px solid var(--primary, var(--accent));
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.jz-rpg-toast.is-error {
+  border-color: var(--danger);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
+}
+
+.jz-rpg-toast-msg {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-toast-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.jz-rpg-toast button,
+.jz-rpg-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--primary, var(--accent));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.jz-rpg-toast button:enabled:hover,
+.jz-rpg-undo-btn:enabled:hover {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+}
+
+.jz-rpg-alert {
+  margin: 0;
+  padding: 11px 14px;
+  color: var(--danger);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-notice {
+  margin: 0;
+  padding: 11px 14px;
+  color: var(--accent);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: 1px solid var(--control-border, var(--grid));
+  border-radius: var(--radius);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   统一游戏控制台、最近游戏库与 MV/MZ 引导扫描
+   ------------------------------------------------------------------ */
+
+.jz-rpg-launcher {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-launcher-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.jz-rpg-lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 10px;
+}
+
+.jz-rpg-lib-card {
+  display: grid;
+  gap: 6px;
+  align-content: space-between;
+  padding: 12px 14px;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+
+.jz-rpg-lib-card:hover {
+  border-color: var(--primary, var(--accent));
+  transform: translateY(-1px);
+}
+
+.jz-rpg-lib-card.is-active {
+  border-color: var(--primary, var(--accent));
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 11%, var(--elevated));
+  box-shadow: inset 3px 0 0 var(--primary, var(--accent));
+}
+
+.jz-rpg-lib-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jz-rpg-lib-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-lib-card-path {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-lib-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.jz-rpg-detect-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  border: 1px solid var(--primary, var(--accent));
+  border-radius: var(--radius);
+}
+
+.jz-rpg-detect-copy {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.jz-rpg-detect-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.jz-rpg-detect-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.jz-rpg-detect-warn {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-scan-list {
+  display: grid;
+  gap: 8px;
+}
+
+.jz-rpg-scan-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.jz-rpg-scan-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+/* ------------------------------------------------------------------
+   玩家主导航大页签（5 栏自适应，零横向溢出）
+   ------------------------------------------------------------------ */
+
+.jz-rpg-main-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+  gap: 8px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: calc(var(--radius) + 2px);
+}
+
+.jz-rpg-main-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 9px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.jz-rpg-main-tabs button:enabled:hover {
+  background: var(--elevated);
+  color: var(--text);
+  border-color: var(--grid);
+}
+
+.jz-rpg-main-tabs button[aria-selected="true"],
+.jz-rpg-main-tabs button[aria-pressed="true"],
+.jz-rpg-main-tabs button.is-active {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+/* ------------------------------------------------------------------
+   Hero 仪表盘与 KPI 网格
+   ------------------------------------------------------------------ */
+
+.jz-rpg-hero {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  background: var(--elevated);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 10%, var(--surface)),
+    var(--elevated)
+  );
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.jz-rpg-hero-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-hero-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.jz-rpg-hero-stats,
+.jz-rpg-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+
+.jz-rpg-kpi,
+.jz-rpg-hero-stat {
+  padding: 11px 14px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.jz-rpg-kpi-label,
+.jz-rpg-hero-stat-label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.jz-rpg-kpi-value,
+.jz-rpg-hero-stat-value {
+  display: block;
+  font: 600 15px/1.35 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   超大金币修改卡与快捷加钱按钮组
+   ------------------------------------------------------------------ */
+
+.jz-rpg-gold-card {
+  display: grid;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-left: 4px solid var(--primary, var(--accent));
+  border-radius: var(--radius);
+}
+
+.jz-rpg-gold-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jz-rpg-gold-display {
+  font: 700 clamp(24px, 3vw, 34px)/1.15 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-gold-unit {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-left: 6px;
+}
+
+.jz-rpg-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.jz-rpg-preset-row button {
+  min-height: 36px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--control-border, var(--grid));
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
+}
+
+.jz-rpg-preset-row button:enabled:hover {
+  border-color: var(--primary, var(--accent));
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 14%, var(--elevated));
+  color: var(--text);
+}
+
+.jz-rpg-preset-row button:enabled:active {
+  transform: scale(0.98);
+}
+
+/* ------------------------------------------------------------------
+   移速分段控制器（1..6 等宽热区）
+   ------------------------------------------------------------------ */
+
+.jz-rpg-segmented {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(82px, 100%), 1fr));
+  gap: 6px;
+  padding: 5px;
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-segmented.is-disabled {
+  opacity: 0.62;
+}
+
+.jz-rpg-seg-btn,
+.jz-rpg-segmented button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 7px 8px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 1px solid transparent;
+  background: var(--elevated);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
+}
+
+.jz-rpg-seg-btn:enabled:hover,
+.jz-rpg-segmented button:enabled:hover {
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-seg-btn.is-active,
+.jz-rpg-segmented button[aria-pressed="true"],
+.jz-rpg-segmented button[aria-selected="true"] {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.jz-rpg-seg-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.jz-rpg-seg-hint {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  line-height: 1.1;
+}
+
+.jz-rpg-seg-btn.is-active .jz-rpg-seg-hint,
+.jz-rpg-segmented button[aria-pressed="true"] .jz-rpg-seg-hint,
+.jz-rpg-segmented button[aria-selected="true"] .jz-rpg-seg-hint {
+  color: var(--on-accent, #fff);
+  opacity: 0.88;
+}
+
+/* ------------------------------------------------------------------
+   MTool 风格中文开关卡片网格
+   ------------------------------------------------------------------ */
+
+.jz-rpg-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+}
+
+.jz-rpg-toggle-card {
+  width: 100%;
+  min-height: 86px;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  text-align: left;
+  padding: 14px 16px;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease, box-shadow 140ms ease;
+}
+
+.jz-rpg-toggle-card:enabled:hover {
+  border-color: var(--primary, var(--accent));
+  transform: translateY(-1px);
+}
+
+.jz-rpg-toggle-card:enabled:active {
+  transform: translateY(0);
+}
+
+.jz-rpg-toggle-card.is-on,
+.jz-rpg-toggle-card[aria-pressed="true"] {
+  border-color: var(--primary, var(--accent));
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 12%, var(--elevated));
+  box-shadow: inset 3px 0 0 var(--primary, var(--accent));
+}
+
+.jz-rpg-toggle-card.is-disabled,
+.jz-rpg-toggle-card:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.jz-rpg-toggle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.jz-rpg-toggle-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jz-rpg-toggle-icon {
+  font-size: 18px;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+
+.jz-rpg-toggle-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-toggle-badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.jz-rpg-toggle-desc {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   快捷大按钮工具卡网格
+   ------------------------------------------------------------------ */
+
+.jz-rpg-action-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 10px;
+}
+
+.jz-rpg-action-card,
+.jz-rpg-action-cards > button {
+  display: grid;
+  gap: 4px;
+  align-content: center;
+  justify-items: start;
+  text-align: left;
+  min-height: 62px;
+  padding: 12px 15px;
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--control-border, var(--grid));
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
+}
+
+.jz-rpg-action-card:enabled:hover,
+.jz-rpg-action-cards > button:enabled:hover {
+  border-color: var(--primary, var(--accent));
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 10%, var(--elevated));
+  transform: translateY(-1px);
+}
+
+.jz-rpg-action-card:enabled:active,
+.jz-rpg-action-cards > button:enabled:active {
+  transform: translateY(0);
+}
+
+.jz-rpg-action-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.jz-rpg-action-card-desc {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* ------------------------------------------------------------------
+   表单与输入控件
+   ------------------------------------------------------------------ */
+
+.jz-rpg-form-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.jz-rpg-form-grid > label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.jz-rpg-form-grid > label.jz-rpg-grow {
+  flex: 1 1 240px;
+}
+
+.jz-rpg-form-grid > label.jz-rpg-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  padding: 6px 10px;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.jz-rpg-input-wide {
+  width: 100%;
+  min-width: 180px;
+}
+
+.jz-rpg-input-num {
+  width: 112px;
+  font-family: var(--font-mono);
+}
+
+.jz-rpg-input-sm {
+  width: 84px;
+  font-family: var(--font-mono);
+}
+
+.jz-rpg-input-text {
+  width: 148px;
+}
+
+.jz-rpg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ------------------------------------------------------------------
+   紧凑行内表格、快捷 Chip 按钮与在队高亮
+   ------------------------------------------------------------------ */
+
+.jz-rpg-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 480px;
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.jz-rpg-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  table-layout: auto;
+  text-align: left;
+  font-size: 13px;
+}
+
+.jz-rpg-table th,
+.jz-rpg-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--grid);
+  vertical-align: middle;
+  overflow-wrap: break-word;
+}
+
+.jz-rpg-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--elevated);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.jz-rpg-table tbody tr {
+  transition: background-color 110ms ease;
+}
+
+.jz-rpg-table tbody tr:hover {
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+
+.jz-rpg-row-party {
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.jz-rpg-row-party td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary, var(--accent));
+  font-weight: 600;
+}
+
+.jz-rpg-table td.jz-rpg-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.jz-rpg-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.jz-rpg-table td.jz-rpg-col-actions {
+  white-space: nowrap;
+  padding-right: 14px;
+}
+
+.jz-rpg-table td.jz-rpg-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.jz-rpg-table td input {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.jz-rpg-table .jz-rpg-input-text {
+  width: 112px;
+}
+
+.jz-rpg-table .jz-rpg-input-sm {
+  width: 66px;
+}
+
+.jz-rpg-launcher select {
+  min-width: 210px;
+  max-width: 100%;
+  padding: 5px 10px;
+}
+
+.jz-rpg-table td button {
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.jz-rpg-row-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.jz-rpg-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--elevated);
+  color: var(--text);
+  border: 1px solid var(--control-border, var(--grid));
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.jz-rpg-chip-btn:enabled:hover {
+  background: var(--primary, var(--accent));
+  color: var(--on-accent, #fff);
+  border-color: var(--primary, var(--accent));
+}
+
+.jz-rpg-chip-btn.jz-rpg-write-btn,
+.jz-rpg-chip-btn.is-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.jz-rpg-chip-btn.jz-rpg-write-btn:enabled:hover,
+.jz-rpg-chip-btn.is-danger:enabled:hover {
+  background: var(--danger);
+  color: var(--on-accent, #fff);
+  border-color: var(--danger);
+}
+
+/* ------------------------------------------------------------------
+   分页、分栏、区段头与差异色彩
+   ------------------------------------------------------------------ */
+
+.jz-rpg-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.jz-rpg-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.jz-rpg-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.jz-rpg-section-head h2,
+.jz-rpg-section-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.jz-rpg-diff-pos {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.jz-rpg-diff-neg {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.jz-rpg-write-btn {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.jz-rpg-write-btn:enabled:hover {
+  background: var(--danger);
+  color: var(--on-accent, #fff);
+}
+
+/* ------------------------------------------------------------------
+   底部折叠开发者抽屉与原始回执
+   ------------------------------------------------------------------ */
+
+.jz-rpg-dev-drawer {
+  padding: 11px 16px;
+  background: var(--surface);
+  border: 1px dashed var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-dev-drawer[open] {
+  border-style: solid;
+}
+
+.jz-rpg-dev-drawer > summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.jz-rpg-dev-drawer > summary:hover {
+  color: var(--text);
+}
+
+.jz-rpg-dev-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--grid);
+}
+
+.jz-rpg-receipt pre,
+.jz-rpg-pre,
+.jz-rpg-dev-drawer pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 300px;
+  overflow: auto;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------
+   响应式断点（1280px / 960px / 窄屏 0 横向溢出）
+   ------------------------------------------------------------------ */
+
+@media (max-width: 980px) {
+  .jz-rpg-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .jz-rpg-topbar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .jz-rpg-main-tabs {
+    grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr));
+  }
+
+  .jz-rpg-hero,
+  .jz-rpg-gold-card,
+  .jz-rpg-launcher {
+    padding: 14px 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .jz-rpg .jz-card {
+    padding: 12px;
+  }
+
+  .jz-rpg-topbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .jz-rpg-main-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .jz-rpg-segmented {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .jz-rpg-toast {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .jz-rpg-table {
+    min-width: 520px;
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "rpg_studio",
+  "kind": "panel",
+  "title": "RPG Studio",
+  "entry": "rpg.js",
+  "order": 36
+}

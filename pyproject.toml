@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jizai_rpg"
+version = "0.1.0"
+description = "Jizai RPG Plugin Suite"
+readme = "README.md"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.15"
+dependencies = []
+authors = [
+    { name = "zanex-dev", email = "310354113+zanex-dev@users.noreply.github.com" },
+]
+
+[project.urls]
+Homepage = "https://github.com/zanex-dev/jizai-rpg"
+Repository = "https://github.com/zanex-dev/jizai-rpg"
+Author = "https://github.com/zanex-dev"
+Issues = "https://github.com/zanex-dev/jizai-rpg/issues"
+
+[project.scripts]
+jizai-rpg = "jizai_rpg.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["jizai_rpg*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+jizai_rpg = ["ui_plugin/*"]
