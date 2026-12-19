@@ -758,8 +758,14 @@ def register_rpg_plugin(
         if vxace_ws is None:
             raise HttpJsonError(400, "vxace_not_loaded")
         if body is not None and "expected_game_dir" in body:
-            expected = _require_text(body["expected_game_dir"], "invalid_game_dir", max_len=4096)
-            if _norm_dir_key(expected) != _norm_dir_key(vxace_ws.game_dir):
+            expected_raw = _strip_user_path_quotes(body["expected_game_dir"], "invalid_game_dir")
+            if _is_unc_or_device_path(expected_raw):
+                raise HttpJsonError(400, "invalid_game_dir")
+            try:
+                expected_resolved: str | Path = Path(expected_raw).expanduser().resolve()
+            except (OSError, ValueError):
+                expected_resolved = expected_raw
+            if _norm_dir_key(expected_resolved) != _norm_dir_key(vxace_ws.game_dir):
                 raise HttpJsonError(409, "workspace_mismatch")
         return vxace_ws
 

@@ -1340,8 +1340,12 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
         self.assertEqual(self.api(route, "POST", {**body, "backup_rel_path": paths[0]}, headers=headers)[0], 400)
         self.assertEqual(self.api(route, "POST", {**body, "expected_game_dir": str(self.root)}, headers=headers)[0], 409)
 
+        dx_resolved = dx.resolve()
+        originals_resolved = {p.resolve(): data for p, data in originals.items()}
+
         def fail_replacement_and_rollback(path, data):
-            if path == dx or data != originals[path]:
+            resolved = Path(path).resolve()
+            if resolved == dx_resolved or data != originals_resolved[resolved]:
                 raise OSError("locked")
             _atomic_write_bytes(path, data)
 

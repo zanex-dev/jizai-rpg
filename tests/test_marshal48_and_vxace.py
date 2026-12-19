@@ -803,7 +803,7 @@ class TestVxAceWorkspace(unittest.TestCase):
         files = [self.save_dir / f"Save0{i}.rvdata2" for i in (1, 2)]
         original = [p.read_bytes() for p in files]
         paths = [Path(self.ws.mutate_save(p.name, {"gold": 76543})["backup_path"])
-                 .relative_to(self.game_dir).as_posix() for p in files]
+                 .resolve().relative_to(self.ws.game_dir).as_posix() for p in files]
         changed = [p.read_bytes() for p in files]
         for invalid in ([], [paths[0], paths[0]], [paths[0], "../bad"]):
             with self.assertRaises(ValueError):
@@ -819,7 +819,7 @@ class TestVxAceWorkspace(unittest.TestCase):
 
         def fail_second(path, data):
             self.assertEqual(len(self.ws.list_backups()), 4)
-            if path == files[1]:
+            if Path(path).resolve() == files[1].resolve():
                 raise OSError("locked")
             _atomic_write_bytes(path, data)
 
@@ -881,7 +881,7 @@ class TestVxAceWorkspace(unittest.TestCase):
         ops = [{"index": 0, "mute": True}]
 
         def fail_cache(path, data):
-            if path == dx:
+            if Path(path).resolve() == dx.resolve():
                 raise OSError("disk full")
             _atomic_write_bytes(path, data)
 
