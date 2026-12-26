@@ -1,7 +1,7 @@
 <h1 align="center">Jizai RPG (RPG Studio)</h1>
 
 <p align="center">
-  <strong>Zero-dependency, source-available save editor &amp; live trainer workbench for RPG Maker VX Ace / MV / MZ for noncommercial use. No DLL injection. VX Ace supports full pre-write verification, automatic backups and one-click undo (<code>v0.1.0</code>).</strong>
+  <strong>Compare RPG Maker VX Ace saves or inspect and edit a running MV or MZ game on your own computer.</strong>
 </p>
 
 <p align="center">
@@ -13,105 +13,71 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README_ZH.md">简体中文</a> · <a href="AGENTS.md">Architecture Map</a> · <a href="https://github.com/zanex-dev/jizaihou">Jizaihou Base (<code>jizaihou</code>)</a>
+  <strong>English</strong> · <a href="README_ZH.md">简体中文</a> · <a href="https://github.com/zanex-dev/jizai-rpg/blob/523855c4c24f346f7adfcacf502c2a6de1f82fa5/README.md"><strong>📖 Original README</strong></a> · <a href="AGENTS.md">Architecture Map</a> · <a href="https://github.com/zanex-dev/jizaihou">Jizaihou Base (<code>jizaihou</code>)</a>
 </p>
 
-Want to tweak gold, inventory, party stats, or hidden switches in single-player RPG Maker games, sync translated actor names into older saves, mute harsh menu sound effects, or toggle walk-through-walls and no-encounters live in MV / MZ — without running closed-source trainers or DLL injectors?
+A village guard finally lets you through after a cutscene. Which switch changed? If you saved before and after the scene in VX Ace, compare the two saves to see the switches, variables and items that changed.
 
-**`jizai-rpg`** is the official **RPG game semantic extension suite** built on top of [**Jizaihou (`jizaihou`)**](https://github.com/zanex-dev/jizaihou), our zero-dependency universal software bridge microkernel. Written in pure Python `>= 3.15` standard library (`dependencies = []`), it runs strictly on loopback (`127.0.0.1`) with full source visibility and plugs straight into `JizaiWebWorkbench` — the same shared Web Workbench that future Jizaihou game plugins will plug into.
+Jizai RPG is for single-player games on your own computer. **Unsure which engine your game uses?** Open the workbench below, paste in the path to the game folder and click **自动识别并打开** (Detect and open). The interface is in Chinese.
 
-👉 Ready to try it? Jump to [30-Second Quick Start](#-30-second-quick-start), or [copy a ready-made prompt for your AI assistant](#-prefer-not-to-touch-the-terminal-let-your-ai-assistant-install-it).
+| Game engine | What you need | What you can do |
+| --- | --- | --- |
+| VX Ace | An unpacked `Data/System.rvdata2` file and saves in the game folder or `Save/` | View, compare and edit `.rvdata2` saves offline, with backups and undo |
+| MV / MZ | An NW.js game that supports local debugging | Inspect the party, inventory and map while playing. Save to another slot in the game to keep changes |
 
-> 💡 **Reading Guide**: Everything above the horizontal rule is written for RPG Maker players (plain-language features, 30-second setup, and honest boundaries). Below the rule you will find the full VX Ace offline CLI, Python API, and architecture/security details.
+The tool does not unpack `Game.rgss3a` or edit `.rpgsave` or `.rmmzsave` offline. Online and multiplayer games are unsupported.
 
-## ✨ What's in `v0.1.0`
+<a id="start"></a><a id="-30-second-quick-start"></a>
 
-### 1. MTool-Style Web Workbench (`jizai-rpg ui`)
-- **Unified Game Library & Engine Auto-Detection**: Paste any RPG Maker folder path and click **Auto-Detect & Open** — automatically identifies **VX Ace / MV / MZ** and remembers your recent games for one-click access next time.
-- **5 Player-First Views Powered by 23 Routes**: Organized around how players actually play — **Quick Trainer** (gold, move speed, walk-through, no-encounters, full-party heal, name wash, harsh-SFX mute), **Inventory**, **Actors & Party**, **Map & Save Diff**, and **Advanced / Switches & Variables**, backed by **23 static `/api/rpg/*` routes** with developer knobs tucked inside a collapsible drawer.
-- **Top-Bar `🔒 / 🔓` Safety Lock & Instant Undo**: Opens read-only by default to prevent accidental edits. Unlock writes with one click (15-minute auto-renewing window, re-lock anytime); every VX Ace save write pops an **instant Undo toast** so you can roll back in one click.
+## Open the workbench in read-only mode
 
-### 2. RPG Maker VX Ace (RGSS3 / `.rvdata2`) Lossless Offline Editor
-- **Dual Save Layout Support (Game Root & `Save/`)**: Automatically discovers and edits `.rvdata2` save files whether a game stores them inside `Save/` or directly in the game root directory.
-- **Standard & Modded Container Support**: Handles both vanilla VX Ace `Hash` inventories and modded **`USERCLASS Item_List` / `Item_Data{@item_number}`** inventories, plus both `Array` and `Hash` switch/variable stores.
-- **Essential One-Click Player Utilities**:
-  - **One-Click Actor Name Wash**: Syncs updated translated actor names and nicknames from `Data/Actors.rvdata2` into older saves while guarding against shared Ruby Marshal `LINK` collisions.
-  - **One-Click Harsh UI Sound Muting**: Mutes jarring default system sounds (cursor, OK, cancel, buzzer, Load — Web workbench one-click mute defaults to `0,1,2,3`; CLI `vxace mute` defaults to `0,1,2,3,6`) with smart `Data/DataEx.rvdata2` cache synchronization.
-  - **Save-to-Save Diff**: Compares two saves across gold, steps, map, inventory, actors, switches, and variables to pinpoint hidden flags and story triggers.
-- **Full Pre-Write Verification & Automatic Backups**: Every write runs a full in-memory Ruby Marshal 4.8 round-trip verification before touching disk, archives an untouched copy into `_versions/`, and swaps atomically via `os.replace` — with one-click Undo and full backup history restore in the UI.
+You’ll need Git and Python 3.15 or later with pip. Open a terminal in a fresh folder. These commands create a virtual environment, install [Jizaihou](https://github.com/zanex-dev/jizaihou) and its RPG plugin, then open the workbench in your browser.
 
-### 3. RPG Maker MV / MZ Zero-Injection Live Takeover + `.jct.json`
-- **Zero DLL Injection — One-Click Official NW.js Launch**: Never patches game binaries or injects DLLs. Detects the official NW.js executable (e.g. `Game.exe`) in your game folder and launches it cleanly with Chromium/NW.js's built-in loopback debugging flags (`--remote-debugging-port=<port> --remote-debugging-address=127.0.0.1`), or scans already-running loopback debug ports and connects in one click.
-- **Full Live Runtime Editing**: Adjust gold, items/weapons/armors, actor levels & stats, one-click full-party HP/MP/state recovery, movement speed, walk-through, encounter/save/menu flags, map teleportation, switches, and variables live — then save normally in-game to keep changes permanently.
-- **Portable `.jct.json` Presets**: Export portable `.jct.json` bundles compatible with [`jizaihou`](https://github.com/zanex-dev/jizaihou) for sharing and repeatable workflows.
-
-## 🚀 30-Second Quick Start
-
-Both `jizai-rpg` and its base microkernel [**Jizaihou (`jizaihou`)**](https://github.com/zanex-dev/jizaihou) use pure Python `>= 3.15` stdlib (**zero third-party runtime dependencies**). If you do not have Python `3.15` installed yet, [`uv`](https://docs.astral.sh/uv/) sets up an isolated environment in seconds without touching your system Python.
-
-### Step 1: Create a Python `3.15` Virtual Environment
+**Windows PowerShell**
 
 ```powershell
-# Windows (PowerShell) — instant Python 3.15 venv with uv
-uv venv .venv --python 3.15
-.\.venv\Scripts\Activate.ps1
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-deps "git+https://github.com/zanex-dev/jizaihou.git" "git+https://github.com/zanex-dev/jizai-rpg.git"
+.\.venv\Scripts\jizai-rpg.exe ui --read-only
 ```
+
+**macOS or Linux**
 
 ```bash
-# Linux / macOS — instant Python 3.15 venv with uv
-uv venv .venv --python 3.15
-source .venv/bin/activate
+python3 -m venv .venv
+.venv/bin/python -m pip install --no-deps "git+https://github.com/zanex-dev/jizaihou.git" "git+https://github.com/zanex-dev/jizai-rpg.git"
+.venv/bin/jizai-rpg ui --read-only
 ```
 
-### Step 2: Install the `jizaihou` Base and `jizai-rpg`
+Look for **只读令牌（仅查看）** (read-only token) in the top bar. If the browser stays closed, open the full local URL printed in your terminal. Keep that URL private because it contains an access token. Press `Ctrl+C` in the terminal to stop.
 
-```bash
-# With uv (recommended, zero third-party runtime deps)
-uv pip install --no-deps "git+https://github.com/zanex-dev/jizaihou.git"
-uv pip install --no-deps "git+https://github.com/zanex-dev/jizai-rpg.git"
+### Compare two VX Ace saves
 
-# If you already cloned this repository locally, replace the second line with:
-# uv pip install --no-deps -e .
-```
+1. Paste your game folder and click **自动识别并打开**. Check the title and save list.
+2. Open **地图与对比** (Map and comparison). Choose the save before the scene as A and the later save as B.
+3. Click **一键对比差异** (Compare). Check the switches, then look at the items and variables. Several events may have occurred between saves, so treat the differences as clues.
 
-> Already have Python `3.15+` with `pip`? Just replace `uv pip install` with `python -m pip install`.
+### Connect to MV / MZ or enable editing
 
-### Step 3: Launch the Web Workbench
+Read-only mode can find a game already running with local debugging enabled. **To launch a game from the workbench or edit data**, stop the server and repeat the last command without `--read-only`. The new page starts locked. Confirm the game folder, then click **解锁修改** (Unlock editing) in the top bar.
 
-```bash
-# Admin mode (auto-assigns a free loopback port and opens your browser)
-jizai-rpg ui
+- **MV / MZ** · Choose **带调试端口启动并自动连接** (Launch and connect), load your game, and check that the party and gold match what’s on screen. You can also connect to a running debug session. Changes affect the live game, so keep a separate save. You can export `.jct.json` presets.
+- **VX Ace** · Edit gold and inventory, or sync translated actor names from `Data/Actors.rvdata2` into an older save. The tool checks the file and backs up the original in `_versions/` before writing. Use Undo or restore a backup if needed. Muting system sounds changes the game database and can affect every save.
 
-# Read-only mode (inspect & diff only; locks all write routes)
-jizai-rpg ui --host 127.0.0.1 --port 0 --no-browser --read-only
-```
-
-Paste any RPG Maker game folder path into the top bar, click **Auto-Detect & Open**, and you are ready to go.
-
-## 🤖 Prefer Not to Touch the Terminal? Let Your AI Assistant Install It
-
-If you use an AI coding assistant with terminal access (Claude Code, Codex, Cursor, Antigravity, Windsurf, etc.), just copy and paste this prompt:
+<details>
+<summary>Installation prompt for an AI assistant</summary>
 
 ```text
-Please install and launch the noncommercial, source-available tool jizai-rpg (Jizaihou RPG Maker save editor & live workbench) in my current directory:
-1. Check if Python 3.15+ is available; if not, use `uv` to create an isolated `.venv` (`uv venv .venv --python 3.15`) without modifying my system Python.
-2. Inside that virtual environment, install the base microkernel and plugin with zero third-party runtime dependencies:
-   - `git+https://github.com/zanex-dev/jizaihou.git` (`--no-deps`)
-   - `git+https://github.com/zanex-dev/jizai-rpg.git` (`--no-deps`)
-3. Verify the installation with `jizai-rpg --version`, then launch `jizai-rpg ui` on loopback `127.0.0.1` so it opens the local Web Workbench in my browser, and share the local URL.
+Check Git, Python and pip. In a new Python 3.15+ virtual environment in this folder, install zanex-dev/jizaihou and zanex-dev/jizai-rpg.
+Check jizai-rpg --version and open the local workbench with jizai-rpg ui --read-only.
+Leave game selection to me and keep all game and save files untouched.
 ```
 
-## 🧪 Honest Boundaries (`v0.1.0`)
+</details>
 
-- **VX Ace Requires an Unencrypted `Data/` Directory**: VX Ace mode reads unencrypted `Data/*.rvdata2` database files directly from disk (to resolve item/actor/map names and patch system sounds). If a game packs its database inside an encrypted `Game.rgss3a` archive with no extracted `Data/` folder, this suite stays strictly clean-room and does not bundle any decryptor or unpacker — ensure an unencrypted `Data/` directory is present first. In addition, `Data/DataEx.rvdata2` caches larger than `16 MiB` are skipped by default to avoid stalls unless you explicitly opt in (`--sync-dataex` / `sync_dataex_large=True`).
-- **MV / MZ Is Live Runtime Takeover (Not Offline Save Decryption)**: MV / MZ mode inspects and mutates the live game state over official NW.js loopback CDP rather than unpacking or rewriting `.rpgsave` / `.rmmzsave` files offline. Launch the game from the workbench (or manually with `--remote-debugging-port=<port> --remote-debugging-address=127.0.0.1`), apply your edits live, and save normally inside the game to persist them.
-- **Strictly Local Single-Player (Loopback-Only)**: Both the Web Workbench and CDP transport hard-reject non-loopback hosts (`127.0.0.1`, `localhost`, `::1` only). Never use with online or multiplayer games.
+## VX Ace command reference
 
----
-
-## 🛠️ VX Ace Offline CLI
-
-All mutating CLI commands default to **dry-run** and never modify files on disk unless `--apply` is explicitly passed:
+For the `vxace` commands alone, you can install just `jizai-rpg`. Activate the virtual environment or use the full executable path from above. Substitute your own game folder and save filenames. The `wash` and `mute` commands preview changes by default. **Adding `--apply` writes files.** A `Data/DataEx.rvdata2` cache over 16 MiB is skipped unless you specify `--sync-dataex`.
 
 ```bash
 # Workspace, DataEx.rvdata2 cache, and save list summary (supports --json)
@@ -125,14 +91,17 @@ jizai-rpg vxace diff /path/to/MyVxAceGame Save01.rvdata2 Save02.rvdata2
 
 # Sync actor names & nicknames from Data/Actors.rvdata2 (preview first, then apply)
 jizai-rpg vxace wash /path/to/MyVxAceGame Save01.rvdata2
-jizai-rpg vxace wash /path/to/MyVxAceGame Save01.rvdata2 --apply
+# jizai-rpg vxace wash /path/to/MyVxAceGame Save01.rvdata2 --apply
 
 # Mute harsh UI sounds in Data/System.rvdata2 (default indices: 0,1,2,3,6)
 jizai-rpg vxace mute /path/to/MyVxAceGame --indices 0,1,2,3,6
-jizai-rpg vxace mute /path/to/MyVxAceGame --indices 0,1,2,3,6 --apply --sync-dataex
+# jizai-rpg vxace mute /path/to/MyVxAceGame --indices 0,1,2,3,6 --apply --sync-dataex
 ```
 
-## 🐍 Programmatic Python API
+<details>
+<summary>Developer reference · Python API, workbench routes and tests</summary>
+
+## Programmatic Python API
 
 Top-level exports use PEP 562 lazy loading, so offline VX Ace and MV / MZ modules can be imported without instantiating a running `jizaihou` workbench:
 
@@ -166,7 +135,7 @@ with JizaiWebWorkbench(engine, plugin_dirs=[str(UI_PLUGIN_DIR)]) as workbench:
     input("Press Enter to stop")
 ```
 
-## 🧱 Architecture, Routes & Security Boundaries
+## Architecture, Routes & Security Boundaries
 
 | Module | Responsibility |
 | --- | --- |
@@ -175,20 +144,22 @@ with JizaiWebWorkbench(engine, plugin_dirs=[str(UI_PLUGIN_DIR)]) as workbench:
 | `jizai_rpg/mvmz.py` | MV / MZ live CDP adapter (`MvMzCdpAdapter`): loopback-only `ws://`, strict type/range checks (rejects `bool` as `int`), pure ES5 IIFE JSON-escaped expressions with zero JS injection, and `.jct.json` preset export (`build_mvmz_jct_bundle`). |
 | `jizai_rpg/workbench_plugin.py` | Jizai Web Workbench backend plugin (`PLUGIN_NAME="rpg_studio"`): registers **23 exact static `/api/rpg/*` routes** (14 read-only + 9 admin/write routes covering status/arming, game library, auto-detect, VX Ace read/write/backup/restore, and MV/MZ scan/launch/connect/inspect/mutate/JCT). |
 | `jizai_rpg/ui_plugin/` | Strict-CSP modular frontend (`rpg.js`, `rpg_dom.js`, `rpg_quick.js`, `rpg_views.js`, `rpg.css`): pure DOM construction with zero `innerHTML`/`outerHTML`/`eval`/`Function`/inline `<style>`/`style=`/`.style`/external URLs/`localStorage`/`sessionStorage`. |
-| `jizai_rpg/cli.py` | Unified `jizai-rpg` CLI: `ui` loopback workbench launcher and `vxace summary|inspect|diff|wash|mute`. |
+| `jizai_rpg/cli.py` | Unified `jizai-rpg` CLI: `ui` loopback workbench launcher and `vxace` (`summary`, `inspect`, `diff`, `wash`, `mute`). |
 
-**Deterministic Safety Invariants**:
-- **Zero Third-Party Runtime Dependencies**: `dependencies = []` on Python `>= 3.15` standard library — zero external `pip` supply-chain surface.
+**Write and access controls**:
+- **Zero Third-Party Runtime Dependencies**: `dependencies = []` on Python `>= 3.15` standard library for the plugin core. The workbench also requires `jizaihou`.
 - **VX Ace Write Safety**: Single-segment `.rvdata2` filename validation blocks path traversal; every write verifies a full Marshal 4.8 round-trip in memory, backs up to `_versions/`, and commits atomically via `os.replace`; restores also snapshot the current file first.
 - **End-to-End Workbench Gating**: Inherits loopback Host/Origin checks and admin/read-only dual Bearer tokens; every write route (including `dry_run=True`) enforces a single scoped `X-Jizai-Arm` header (up to `900s` TTL) and logs to `engine.audit_ledger` (SHA-256 hash chain); stop hooks tear down live CDP sessions cleanly; obeys `JIZAIHOU_DISABLE_PLUGINS` / `JIZAIHOU_DISABLED_PLUGINS` without importing submodules when disabled.
 
 See [AGENTS.md](AGENTS.md) for the complete module map, large-file symbol guide, and test matrix.
 
-## ✅ Verification
+## Verification
 
 ```bash
 python -B -W error::ResourceWarning -m unittest discover -s tests -v
 ```
+
+</details>
 
 <!-- license-std:start block="readme-license-en" -->
 ## License
