@@ -1204,6 +1204,130 @@
   color: var(--on-accent, #fff);
 }
 
+.jz-rpg-auto-backup .jz-rpg-auto-controls {
+  padding: 12px;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+.jz-rpg-auto-backup .jz-rpg-toggle-card {
+  width: 100%;
+}
+
+.jz-rpg-row-selected {
+  background: var(--elevated);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+
+.jz-rpg-auto-diff {
+  padding: 12px 14px;
+  background: var(--elevated);
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+}
+
+/* ------------------------------------------------------------------
+   VX Ace 实时雷达与运行体检（Doctor）卡片
+   ------------------------------------------------------------------ */
+
+.jz-rpg-badge-ok {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.jz-rpg-badge-crit {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.jz-rpg-finding-list {
+  display: grid;
+  gap: 8px;
+}
+
+.jz-rpg-finding {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--grid);
+  background: var(--elevated);
+  display: grid;
+  gap: 4px;
+}
+
+.jz-rpg-finding-critical {
+  border-left: 3px solid var(--danger);
+}
+
+.jz-rpg-finding-warn {
+  border-left: 3px solid var(--accent);
+}
+
+.jz-rpg-finding-info {
+  border-left: 3px solid var(--muted);
+}
+
+.jz-rpg-finding-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.jz-rpg-finding-detail {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.jz-rpg-finding-suggest {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.jz-rpg-radar-route-box {
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--elevated);
+  font-size: 12px;
+}
+
+.jz-rpg-cond-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.jz-rpg-doctor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.jz-rpg-doctor-box {
+  padding: 10px 12px;
+  border: 1px solid var(--grid);
+  border-radius: var(--radius);
+  background: var(--elevated);
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+
+.jz-rpg-doctor-box h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.jz-rpg-doctor-box p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------------------
    底部折叠开发者抽屉与原始回执
    ------------------------------------------------------------------ */

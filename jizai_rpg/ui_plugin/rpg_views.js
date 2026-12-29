@@ -9,6 +9,7 @@ import {
   makeField,
   makeTable,
   makeEmpty,
+  makeToggleCard,
   makeSegmented,
   fmtVal,
   parseStrictInt,
@@ -78,6 +79,82 @@ function clearSegmentedHandlers(seg) {
     btn.onclick = null;
   }
 }
+
+function clearDomHandlers(node) {
+  if (!node || typeof node !== 'object') return;
+  if ('onclick' in node) node.onclick = null;
+  if ('onchange' in node) node.onchange = null;
+  if ('oninput' in node) node.oninput = null;
+  if ('onkeydown' in node) node.onkeydown = null;
+  const kids = node.children;
+  if (kids && typeof kids.length === 'number') {
+    for (let i = 0; i < kids.length; i += 1) {
+      clearDomHandlers(kids[i]);
+    }
+  }
+}
+
+const AUTO_BACKUP_REASON_ZH = Object.freeze({
+  watch: '自动守护',
+  manual: '手动快照',
+  pre_restore: '恢复前留底',
+});
+
+function formatAutoBackupReason(reason) {
+  const key = String(reason || '').trim();
+  if (!key) return '—';
+  return AUTO_BACKUP_REASON_ZH[key] || key;
+}
+
+function parseStrictFiniteNumber(raw, fieldLabel, { min = 1, max = 300 } = {}) {
+  const text = String(raw ?? '').trim();
+  if (!text) throw new Error(`${fieldLabel} 不能为空`);
+  const num = Number(text);
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw new Error(`${fieldLabel} 超出允许范围 [${min}, ${max}]`);
+  }
+  return num;
+}
+
+function formatRouteStepsZh(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return '原地（0 步）';
+  return segments
+    .map(seg => `${String(seg?.direction || '?')}${Number(seg?.steps ?? 0)}`)
+    .join(' → ');
+}
+
+function formatInteractNote(item) {
+  if (!item || !Array.isArray(item.interact_from) || item.interact_from.length !== 2 || !item.facing) {
+    return '';
+  }
+  const mode = item.interact_mode === 'counter' ? '隔柜台' : '相邻';
+  return `${mode}站 (${item.interact_from[0]}, ${item.interact_from[1]}) 面朝${item.facing}`;
+}
+
+function formatTransferDest(tr) {
+  if (!tr || typeof tr !== 'object') return '—';
+  if (tr.variable_based) {
+    return `变量传送(图V#${tr.target_map_id_var ?? '?'}, X=V#${tr.target_x_var ?? '?'}, Y=V#${tr.target_y_var ?? '?'})`;
+  }
+  if (tr.relay_target_map_id !== null && tr.relay_target_map_id !== undefined) {
+    const nm = tr.relay_target_map_name ? ` ${tr.relay_target_map_name}` : '';
+    return `#${tr.relay_target_map_id}${nm} (${tr.target_x ?? '?'}, ${tr.target_y ?? '?'}) [中继#${tr.target_map_id}/V#${tr.relay_var_id}]`;
+  }
+  const nm = tr.target_map_name ? ` ${tr.target_map_name}` : '';
+  return `#${tr.target_map_id ?? '?'}${nm} (${tr.target_x ?? '?'}, ${tr.target_y ?? '?'})`;
+}
+
+const DOCTOR_LEVEL_ZH = Object.freeze({
+  ok: '健康 (OK)',
+  warn: '存在警告 (WARN)',
+  critical: '高危风险 (CRITICAL)',
+});
+
+const DOCTOR_SEV_ZH = Object.freeze({
+  critical: '高危',
+  warn: '警告',
+  info: '提示',
+});
 
 // ------------------------------------------------------------------
 // 1. 物品与装备视图（当前背包 ⇄ 全物品图鉴）
@@ -1105,14 +1182,21 @@ export function createActorsView(hostApi) {
 export function createMapDiffView(hostApi) {
   const { ctx } = hostApi;
   const isReadOnly = Boolean(hostApi.isReadOnly);
+  const hasVxLive = Boolean(hostApi.hasVxLiveSupport?.());
+  const hasVxMapRoutes = Boolean(hostApi.hasVxMapRoutesSupport?.());
+  const hasVxScout = Boolean(hostApi.hasVxScoutSupport?.());
+  const hasVxRadar = Boolean(hostApi.hasVxRadarSupport?.());
 
   let viewDisposed = false;
   let mapGen = 0;
   let diffGen = 0;
+  let radarGen = 0;
   let cachedMaps = [];
   let mapsLoadedKey = '';
   let lastLocKey = '';
   let lastSavesKey = '';
+  let lastRadarLocKey = '';
+  let lastRadarSavesKey = '';
 
   const root = el('div', '', 'jz-stack');
 
@@ -1180,7 +1264,113 @@ export function createMapDiffView(hostApi) {
   );
   diffCard.append(diffForm, diffWrap);
 
-  root.append(mapCard, diffCard);
+  // --- 卡片三：VX Ace 实时雷达 · 攻略寻路 & 事件侦察（仅 VX Ace 且后端声明能力时显示） ---
+  const radarCard = el('section', '', 'jz-card jz-stack jz-rpg-radar-card');
+  radarCard.hidden = true;
+  const radarHead = el('div', '', 'jz-rpg-section-head');
+  const radarHeadLeft = el('div', '', 'jz-rpg-status-strip');
+  radarHeadLeft.append(el('h2', '🧭 实时雷达 · 攻略寻路 & 事件侦察'));
+  const radarSourceBadge = el('span', '待扫描', 'jz-badge');
+  radarHeadLeft.append(radarSourceBadge);
+
+  const radarHeadActions = el('div', '', 'jz-rpg-actions');
+  let btnRadarLive = null;
+  if (hasVxLive) {
+    btnRadarLive = makeButton(
+      radarHeadActions,
+      '📡 实时定位并扫描',
+      () => hostApi.runTask(() => runRadarWithLive()),
+      'jz-btn',
+    );
+  }
+  const btnRadarScan = makeButton(
+    radarHeadActions,
+    '🧭 寻路与侦察',
+    () => hostApi.runTask(() => runRadarScan()),
+    'jz-btn',
+  );
+  radarHead.append(radarHeadLeft, radarHeadActions);
+
+  const radarForm = el('div', '', 'jz-rpg-form-grid');
+  const radarMapIn = makeField(radarForm, '地图 ID', {
+    type: 'number',
+    min: 1,
+    max: 9999,
+    value: '1',
+    inputClass: 'jz-rpg-input-sm',
+    ariaLabel: '雷达地图 ID',
+  });
+  const radarXIn = makeField(radarForm, '起点 X', {
+    type: 'number',
+    min: 0,
+    max: 9999,
+    value: '0',
+    inputClass: 'jz-rpg-input-sm',
+    ariaLabel: '雷达起点 X',
+  });
+  const radarYIn = makeField(radarForm, '起点 Y', {
+    type: 'number',
+    min: 0,
+    max: 9999,
+    value: '0',
+    inputClass: 'jz-rpg-input-sm',
+    ariaLabel: '雷达起点 Y',
+  });
+  const radarDepthLbl = el('label', '侦察跳数');
+  const radarDepthSel = makeSelect(
+    radarDepthLbl,
+    '雷达侦察跳数',
+    [
+      ['0', '0（仅当前图）'],
+      ['1', '1（含 1 跳出口）'],
+      ['2', '2（含 2 跳出口）'],
+      ['3', '3（含 3 跳出口）'],
+    ],
+    '1',
+  );
+  const radarSaveLbl = el('label', '条件存档');
+  const radarSaveSel = makeSelect(
+    radarSaveLbl,
+    '雷达条件评估存档',
+    [['auto', '自动选用最新存档'], ['', '不联动存档']],
+    'auto',
+  );
+  radarForm.append(radarDepthLbl, radarSaveLbl);
+
+  const radarQueryRow = el('div', '', 'jz-rpg-form-grid');
+  const radarQueryIn = makeField(radarQueryRow, '事件关键词过滤', {
+    placeholder: '可选：输入地图名 / NPC / 对话 / 宝箱关键词（逗号分隔多个）',
+    labelClass: 'jz-rpg-grow',
+    inputClass: 'jz-rpg-input-wide',
+    ariaLabel: '雷达事件关键词',
+  });
+  const radarLiveStrip = el('div', '', 'jz-rpg-status-strip');
+  radarLiveStrip.hidden = true;
+  const radarFocusBox = el('div', '', 'jz-rpg-radar-route-box');
+  radarFocusBox.hidden = true;
+  const radarRoutesWrap = el('div', '', 'jz-stack');
+  const radarScoutWrap = el('div', '', 'jz-stack');
+  radarRoutesWrap.append(
+    makeEmpty(
+      ctx,
+      '尚未启动攻略雷达',
+      hasVxLive
+        ? '点击「📡 实时定位并扫描」自动抓取运行中游戏坐标，或填写地图坐标后点击「🧭 寻路与侦察」。'
+        : '填写地图 ID 与起点坐标后点击「🧭 寻路与侦察」，获取传送门走法路线与事件前置条件。',
+    ),
+  );
+
+  radarCard.append(
+    radarHead,
+    radarForm,
+    radarQueryRow,
+    radarLiveStrip,
+    radarFocusBox,
+    radarRoutesWrap,
+    radarScoutWrap,
+  );
+
+  root.append(mapCard, radarCard, diffCard);
 
   function isGameReady() {
     const mode = hostApi.getMode();
@@ -1255,6 +1445,358 @@ export function createMapDiffView(hostApi) {
     const targetB = saves.includes(prevB) ? prevB : (saves[1] || saves[0] || '');
     fillSelect(diffASel, [['', '选择基准存档'], ...saves.map(n => [n, n])], targetA);
     fillSelect(diffBSel, [['', '选择目标存档'], ...saves.map(n => [n, n])], targetB);
+  }
+
+  function syncRadarInputs() {
+    if (!hasVxRadar || hostApi.getMode() !== 'vxace') return;
+    const vx = hostApi.getVxState();
+    const saves = (Array.isArray(vx?.saves) ? vx.saves : [])
+      .map(item => (typeof item === 'string' ? item : String(item?.name || '')))
+      .filter(Boolean);
+    const saveKey = `${vx?.gameDir || ''}::${saves.join('\n')}`;
+    if (saveKey !== lastRadarSavesKey) {
+      lastRadarSavesKey = saveKey;
+      const prev = radarSaveSel.value;
+      const opts = [['auto', '自动选用最新存档'], ['', '不联动存档'], ...saves.map(n => [n, n])];
+      const next = opts.some(([v]) => v === prev) ? prev : 'auto';
+      fillSelect(radarSaveSel, opts, next);
+    }
+    const loc = getCurrentLocation();
+    if (loc.key !== lastRadarLocKey) {
+      lastRadarLocKey = loc.key;
+      if (loc.mapId !== null && loc.mapId !== undefined) radarMapIn.value = String(loc.mapId);
+      if (loc.x !== null && loc.x !== undefined) radarXIn.value = String(loc.x);
+      if (loc.y !== null && loc.y !== undefined) radarYIn.value = String(loc.y);
+    }
+  }
+
+  function renderFocusedEventRoute(data) {
+    radarFocusBox.replaceChildren();
+    if (!data || typeof data !== 'object') {
+      radarFocusBox.hidden = true;
+      return;
+    }
+    const ev = data.target_event;
+    const targetDesc = ev
+      ? `E#${ev.event_id} ${ev.name || ''} (${ev.x}, ${ev.y})`.trim()
+      : (Array.isArray(data.goal) ? `(${data.goal[0]}, ${data.goal[1]})` : '目标');
+    const startDesc = Array.isArray(data.start) ? `(${data.start[0]}, ${data.start[1]})` : '起点';
+    const head = el('div', '', 'jz-rpg-section-head');
+    head.append(el('strong', `🎯 目标走法：${startDesc} → ${targetDesc}`));
+    head.append(
+      el(
+        'span',
+        data.reachable ? `可达 · ${data.steps ?? 0} 步` : '不可达',
+        data.reachable ? 'jz-badge jz-rpg-badge-on' : 'jz-badge jz-rpg-badge-off',
+      ),
+    );
+    radarFocusBox.append(head);
+    if (data.reachable) {
+      const stepsLine = formatRouteStepsZh(data.segments);
+      const interact = formatInteractNote(data);
+      radarFocusBox.append(
+        el('p', `走法分步：${stepsLine}${interact ? `（${interact}）` : ''}`, 'jz-rpg-mono'),
+      );
+      if (Array.isArray(data.vertices) && data.vertices.length > 0) {
+        const verts = data.vertices
+          .filter(pt => Array.isArray(pt) && pt.length === 2)
+          .map(pt => `(${pt[0]},${pt[1]})`)
+          .join(' → ');
+        if (verts) radarFocusBox.append(el('p', `折线节点：${verts}`, 'jz-rpg-mono'));
+      }
+    } else {
+      radarFocusBox.append(el('p', '当前起点无法通行至该目标（可能被地形/锁门/阻挡事件隔断）。', 'jz-muted'));
+    }
+    radarFocusBox.hidden = false;
+  }
+
+  async function queryRadarEventRoute(mapId, x, y, eventId) {
+    const vx = hostApi.getVxState();
+    if (!vx?.loaded || !hasVxMapRoutes) return;
+    const vxStamp = hostApi.getVxGen();
+    const res = await hostApi.fetchVxMapRoutes({
+      game_dir: vx.gameDir,
+      map_id: mapId,
+      x,
+      y,
+      to_event_id: eventId,
+    });
+    if (viewDisposed || hostApi.isDisposed() || vxStamp !== hostApi.getVxGen()) return;
+    renderFocusedEventRoute(res);
+  }
+
+  function renderRadarRoutes(routesData, mapId, x, y) {
+    clearDomHandlers(radarRoutesWrap);
+    radarRoutesWrap.replaceChildren();
+    if (!routesData || typeof routesData !== 'object') return;
+
+    const transfers = Array.isArray(routesData.transfers) ? routesData.transfers : [];
+    const reachableTransfers = transfers.filter(tr => tr.reachable);
+    const otherEvents = Array.isArray(routesData.other_events) ? routesData.other_events : [];
+    const otherSum = routesData.other_events_summary || {};
+
+    const kpi = el('div', '', 'jz-rpg-kpi-grid');
+    const cards = [
+      ['地图与尺寸', `#${routesData.map_id} ${routesData.map_name || ''} (${routesData.width}x${routesData.height})`.trim()],
+      ['可达格数', `${routesData.reachable_tile_count ?? 0} 格`],
+      ['传送出口可达', `${reachableTransfers.length} / ${routesData.transfers_total ?? transfers.length}`],
+      ['关键交互点可达', `${otherSum.reachable ?? 0} / ${otherSum.total ?? otherEvents.length}`],
+    ];
+    for (const [label, val] of cards) {
+      const box = el('div', '', 'jz-rpg-kpi');
+      box.append(el('span', label, 'jz-rpg-kpi-label'), el('strong', val, 'jz-rpg-kpi-value'));
+      kpi.append(box);
+    }
+    radarRoutesWrap.append(kpi);
+
+    if (transfers.length > 0) {
+      radarRoutesWrap.append(el('h3', `传送门路线 (${transfers.length})`));
+      const { tbody } = makeTable(radarRoutesWrap, ['事件', '坐标', '目标地图', '可达 / 步数', '中文走法路线', '操作']);
+      for (const trItem of transfers) {
+        const tr = el('tr');
+        const reachTd = el('td');
+        const reachLabel = trItem.reachable ? `可达 · ${trItem.steps ?? 0}步` : '不可达';
+        reachTd.append(
+          el('span', reachLabel, trItem.reachable ? 'jz-badge jz-rpg-badge-on' : 'jz-badge jz-rpg-badge-off'),
+        );
+        const stepDesc = trItem.reachable
+          ? `${formatRouteStepsZh(trItem.segments)}${formatInteractNote(trItem) ? ` (${formatInteractNote(trItem)})` : ''}`
+          : '—';
+        tr.append(
+          el('td', `E#${trItem.event_id} ${trItem.event_name || ''}`.trim()),
+          el('td', `(${trItem.x}, ${trItem.y})`, 'jz-rpg-mono'),
+          el('td', formatTransferDest(trItem), 'jz-rpg-wrap'),
+          reachTd,
+          el('td', stepDesc, 'jz-rpg-mono jz-rpg-wrap'),
+        );
+        const actTd = el('td', '', 'jz-rpg-col-actions');
+        makeButton(
+          actTd,
+          '查走法',
+          () => hostApi.runTask(() => queryRadarEventRoute(mapId, x, y, trItem.event_id)),
+          'jz-rpg-chip-btn',
+        );
+        tr.append(actTd);
+        tbody.append(tr);
+      }
+    } else {
+      radarRoutesWrap.append(el('p', '当前地图未检测到传送门事件。', 'jz-muted'));
+    }
+
+    if (otherEvents.length > 0) {
+      const shownOthers = otherEvents.slice(0, 20);
+      radarRoutesWrap.append(el('h3', `关键交互点 (${shownOthers.length}/${otherEvents.length})`));
+      const { tbody } = makeTable(radarRoutesWrap, ['事件', '坐标', '标签', '可达 / 步数', '操作']);
+      for (const ev of shownOthers) {
+        const tr = el('tr');
+        const reachTd = el('td');
+        reachTd.append(
+          el(
+            'span',
+            ev.reachable ? `可达 · ${ev.steps ?? 0}步` : '不可达',
+            ev.reachable ? 'jz-badge jz-rpg-badge-on' : 'jz-badge jz-rpg-badge-off',
+          ),
+        );
+        tr.append(
+          el('td', `E#${ev.event_id} ${ev.name || ''}`.trim()),
+          el('td', `(${ev.x}, ${ev.y})`, 'jz-rpg-mono'),
+          el('td', (Array.isArray(ev.tags) && ev.tags.length ? ev.tags.join(', ') : ev.trigger_label || '—')),
+          reachTd,
+        );
+        const actTd = el('td', '', 'jz-rpg-col-actions');
+        makeButton(
+          actTd,
+          '查走法',
+          () => hostApi.runTask(() => queryRadarEventRoute(mapId, x, y, ev.event_id)),
+          'jz-rpg-chip-btn',
+        );
+        tr.append(actTd);
+        tbody.append(tr);
+      }
+    }
+  }
+
+  function renderRadarScout(scoutData) {
+    clearDomHandlers(radarScoutWrap);
+    radarScoutWrap.replaceChildren();
+    if (!scoutData || typeof scoutData !== 'object') return;
+
+    const strip = el('div', '', 'jz-rpg-status-strip');
+    strip.append(
+      el('span', `侦察地图: ${scoutData.visited_maps_count ?? 0} 张`, 'jz-badge'),
+      el('span', `命中事件: ${scoutData.matched_events_count ?? 0} 个`, 'jz-badge jz-rpg-badge-on'),
+    );
+    if (scoutData.save?.save_name) {
+      strip.append(el('span', `已评估存档: ${scoutData.save.save_name}`, 'jz-badge'));
+    }
+    if (scoutData.truncated_by_max_maps) {
+      strip.append(el('span', `已按上限 ${scoutData.max_maps} 张截断`, 'jz-badge jz-rpg-badge-warn'));
+    }
+    if (Array.isArray(scoutData.skipped_maps) && scoutData.skipped_maps.length > 0) {
+      strip.append(el('span', `跳过大图/高扇出: ${scoutData.skipped_maps.length} 张`, 'jz-badge jz-rpg-badge-warn'));
+    }
+    radarScoutWrap.append(el('h3', '事件侦察与前置条件'), strip);
+
+    const maps = Array.isArray(scoutData.maps) ? scoutData.maps : [];
+    const rows = [];
+    for (const mp of maps) {
+      if (mp.skipped) continue;
+      for (const ev of (Array.isArray(mp.events) ? mp.events : [])) {
+        rows.push({ mp, ev });
+      }
+    }
+
+    if (rows.length === 0) {
+      radarScoutWrap.append(
+        makeEmpty(ctx, '未命中匹配事件', '可清空关键词或提高侦察跳数后重试。'),
+      );
+      return;
+    }
+
+    const { tbody } = makeTable(radarScoutWrap, ['地图 / 跳数', '事件与坐标', '前置开关 / 变量条件', '交互与摘要']);
+    for (const { mp, ev } of rows.slice(0, 60)) {
+      const tr = el('tr');
+      const mapCell = el('td', `[${mp.depth ?? 0}跳] #${mp.map_id} ${mp.map_name || ''}`.trim());
+
+      const evLines = [`E#${ev.event_id} ${ev.name || ''}`.trim(), `(${ev.x}, ${ev.y})`];
+      if (ev.route && ev.route.reachable) {
+        evLines.push(`可达 ${ev.route.steps ?? 0}步: ${formatRouteStepsZh(ev.route.segments)}`);
+      }
+      const evCell = el('td', evLines.join(' · '), 'jz-rpg-wrap');
+
+      const condTd = el('td', '', 'jz-rpg-wrap');
+      const condWrap = el('div', '', 'jz-rpg-cond-list');
+      let condCount = 0;
+      const summaryParts = [];
+      for (const pg of (Array.isArray(ev.pages) ? ev.pages : [])) {
+        const allConds = [
+          ...(Array.isArray(pg.conditions) ? pg.conditions : []),
+          ...(Array.isArray(pg.branches) ? pg.branches.slice(0, 4) : []),
+        ];
+        for (const cond of allConds) {
+          if (condCount >= 8) break;
+          condCount += 1;
+          let badgeCls = 'jz-badge';
+          if (cond.satisfied === true) badgeCls = 'jz-badge jz-rpg-badge-on';
+          else if (cond.satisfied === false) badgeCls = 'jz-badge jz-rpg-badge-off';
+          condWrap.append(el('span', String(cond.summary || ''), badgeCls));
+        }
+        const dlgs = Array.isArray(pg.matched_dialogues) && pg.matched_dialogues.length
+          ? pg.matched_dialogues
+          : (Array.isArray(pg.dialogues) ? pg.dialogues : []);
+        if (dlgs.length > 0) summaryParts.push(`对话: ${dlgs.slice(0, 2).join(' / ')}`);
+        if (Array.isArray(pg.choices) && pg.choices.length > 0) {
+          summaryParts.push(`选项: ${pg.choices.slice(0, 3).join(' / ')}`);
+        }
+        if (Array.isArray(pg.transfers) && pg.transfers.length > 0) {
+          summaryParts.push(`传送: ${pg.transfers.slice(0, 2).map(formatTransferDest).join(' ; ')}`);
+        }
+      }
+      if (condCount === 0) {
+        condWrap.append(el('span', '无前置条件', 'jz-muted'));
+      }
+      condTd.append(condWrap);
+
+      const sumText = summaryParts.length ? summaryParts.slice(0, 3).join(' | ') : '—';
+      tr.append(mapCell, evCell, condTd, el('td', sumText, 'jz-rpg-wrap'));
+      tbody.append(tr);
+    }
+  }
+
+  async function runRadarScan({ sourceLabel = '手动/存档坐标', liveData = null } = {}) {
+    const vx = hostApi.getVxState();
+    if (!vx?.loaded) throw new Error('请先打开 VX Ace 游戏目录');
+    const mapId = parseStrictInt(radarMapIn.value, '地图 ID', { min: 1, max: 9999 });
+    const x = parseStrictInt(radarXIn.value, '起点 X', { min: 0, max: 9999 });
+    const y = parseStrictInt(radarYIn.value, '起点 Y', { min: 0, max: 9999 });
+    const depth = parseStrictInt(radarDepthSel.value || '1', '侦察跳数', { min: 0, max: 3 });
+    const query = radarQueryIn.value.trim();
+    const saveName = radarSaveSel.value.trim();
+
+    const vxStamp = hostApi.getVxGen();
+    const stamp = ++radarGen;
+    radarFocusBox.hidden = true;
+    radarSourceBadge.textContent = `${sourceLabel} · 扫描中…`;
+
+    const jobs = [];
+    if (hasVxMapRoutes) {
+      jobs.push(
+        hostApi.fetchVxMapRoutes({
+          game_dir: vx.gameDir,
+          map_id: mapId,
+          x,
+          y,
+          max_routes: 16,
+        }),
+      );
+    } else {
+      jobs.push(Promise.resolve(null));
+    }
+    if (hasVxScout) {
+      const scoutParams = {
+        game_dir: vx.gameDir,
+        map_id: mapId,
+        depth,
+        max_maps: 12,
+        x,
+        y,
+      };
+      if (query) scoutParams.query = query;
+      if (saveName) scoutParams.save_name = saveName;
+      jobs.push(hostApi.fetchVxScout(scoutParams));
+    } else {
+      jobs.push(Promise.resolve(null));
+    }
+
+    const [routesRes, scoutRes] = await Promise.all(jobs);
+    if (viewDisposed || hostApi.isDisposed() || vxStamp !== hostApi.getVxGen() || stamp !== radarGen) {
+      return;
+    }
+
+    radarLiveStrip.replaceChildren();
+    if (liveData && typeof liveData === 'object') {
+      const mp = liveData.map || {};
+      const pl = liveData.player || {};
+      const pt = liveData.party || {};
+      radarLiveStrip.append(
+        el('span', `活体 PID: ${liveData.pid ?? '—'}`, 'jz-badge jz-rpg-badge-on'),
+        el('span', `地图: #${mp.map_id ?? mapId} ${mp.map_name || ''}`.trim(), 'jz-badge'),
+        el('span', `实时坐标: (${pl.x ?? x}, ${pl.y ?? y})`, 'jz-badge'),
+      );
+      if (pt.found) {
+        radarLiveStrip.append(el('span', `金币: ${pt.gold ?? '—'} · 步数: ${pt.steps ?? '—'}`, 'jz-badge'));
+      }
+      radarLiveStrip.hidden = false;
+    } else {
+      radarLiveStrip.hidden = true;
+    }
+
+    radarSourceBadge.textContent = `${sourceLabel} · #${mapId} (${x}, ${y})`;
+    if (routesRes) renderRadarRoutes(routesRes, mapId, x, y);
+    if (scoutRes) renderRadarScout(scoutRes);
+    hostApi.setNotice(`攻略雷达已更新：地图 #${mapId} (${x}, ${y})`);
+  }
+
+  async function runRadarWithLive() {
+    const vx = hostApi.getVxState();
+    if (!vx?.loaded) throw new Error('请先打开 VX Ace 游戏目录');
+    const vxStamp = hostApi.getVxGen();
+    const stamp = ++radarGen;
+    const live = await hostApi.fetchVxLive({ include_route: false });
+    if (viewDisposed || hostApi.isDisposed() || vxStamp !== hostApi.getVxGen() || stamp !== radarGen) {
+      return;
+    }
+    const mp = live?.map || {};
+    const pl = live?.player || {};
+    if (!mp.found || !Number.isInteger(mp.map_id)) {
+      throw new Error('实时进程尚未进入地图场景，无法获取地图 ID');
+    }
+    radarMapIn.value = String(mp.map_id);
+    if (pl.found && Number.isInteger(pl.x) && Number.isInteger(pl.y)) {
+      radarXIn.value = String(pl.x);
+      radarYIn.value = String(pl.y);
+    }
+    await runRadarScan({ sourceLabel: '实时活体定位', liveData: live });
   }
 
   async function submitTeleportValues(mapId, x, y, mapName = '') {
@@ -1569,6 +2111,11 @@ export function createMapDiffView(hostApi) {
   }
 
   mapQueryIn.oninput = renderMapTable;
+  radarQueryIn.onkeydown = ev => {
+    if (ev && ev.key === 'Enter' && !ev.isComposing) {
+      hostApi.runTask(() => runRadarScan());
+    }
+  };
 
   function render() {
     if (viewDisposed || hostApi.isDisposed()) return;
@@ -1588,6 +2135,10 @@ export function createMapDiffView(hostApi) {
     const showDiff = mode === 'vxace' && Boolean(hostApi.getVxState()?.loaded);
     diffCard.hidden = !showDiff;
     if (showDiff) syncDiffSelectors();
+
+    const showRadar = showDiff && hasVxRadar;
+    radarCard.hidden = !showRadar;
+    if (showRadar) syncRadarInputs();
   }
 
   function onTabEnter() {
@@ -1601,11 +2152,32 @@ export function createMapDiffView(hostApi) {
   function reset() {
     mapGen++;
     diffGen++;
+    radarGen++;
     cachedMaps = [];
     mapsLoadedKey = '';
     lastLocKey = '';
     lastSavesKey = '';
+    lastRadarLocKey = '';
+    lastRadarSavesKey = '';
     mapQueryIn.value = '';
+    radarQueryIn.value = '';
+    radarSourceBadge.textContent = '待扫描';
+    radarLiveStrip.hidden = true;
+    radarLiveStrip.replaceChildren();
+    radarFocusBox.hidden = true;
+    radarFocusBox.replaceChildren();
+    clearDomHandlers(radarRoutesWrap);
+    clearDomHandlers(radarScoutWrap);
+    radarRoutesWrap.replaceChildren(
+      makeEmpty(
+        ctx,
+        '尚未启动攻略雷达',
+        hasVxLive
+          ? '点击「📡 实时定位并扫描」自动抓取运行中游戏坐标，或填写地图坐标后点击「🧭 寻路与侦察」。'
+          : '填写地图 ID 与起点坐标后点击「🧭 寻路与侦察」，获取传送门走法路线与事件前置条件。',
+      ),
+    );
+    radarScoutWrap.replaceChildren();
     diffWrap.replaceChildren(
       makeEmpty(ctx, '尚未执行存档对比', '选择存档 A 与存档 B 后点击「一键对比差异」，查看金币、开关、变量与背包变动。'),
     );
@@ -1616,11 +2188,18 @@ export function createMapDiffView(hostApi) {
     viewDisposed = true;
     mapGen++;
     diffGen++;
+    radarGen++;
     cachedMaps = [];
     mapQueryIn.oninput = null;
+    radarQueryIn.onkeydown = null;
     if (btnTeleport) btnTeleport.onclick = null;
     btnRefreshMaps.onclick = null;
     btnRunDiff.onclick = null;
+    if (btnRadarLive) btnRadarLive.onclick = null;
+    btnRadarScan.onclick = null;
+    clearDomHandlers(radarRoutesWrap);
+    clearDomHandlers(radarScoutWrap);
+    clearDomHandlers(mapBodyWrap);
     root.replaceChildren();
   }
 
@@ -1651,30 +2230,54 @@ export function createAdvancedView(hostApi) {
 
   let backupGen = 0;
   let backupsLoadedKey = '';
+  let autoGen = 0;
+  let autoLoadedKey = '';
+  let autoDiffGen = 0;
+  let selectedDiffSnapId = '';
+  let lastAutoStatusData = null;
+  let doctorGen = 0;
   let lastLocalJct = null;
+  const hasAutoBackup = Boolean(hostApi.hasAutoBackupSupport?.());
+  const hasAutoBackupDiff = Boolean(hostApi.hasAutoBackupDiffSupport?.());
+  const hasVxDoctor = Boolean(hostApi.hasVxDoctorSupport?.());
 
   const root = el('div', '', 'jz-stack');
 
   // --- 顶部子分段导航（按引擎切换可用子页） ---
   const navBarWrap = el('div', '', 'jz-stack');
+  const vxSubSegOptions = hasVxDoctor
+    ? [
+        ['sw_var', '开关与变量'],
+        ['sounds', '系统音效微调'],
+        ['backups', '历史备份与一键回滚'],
+        ['doctor', '运行体检'],
+      ]
+    : [
+        ['sw_var', '开关与变量'],
+        ['sounds', '系统音效微调'],
+        ['backups', '历史备份与一键回滚'],
+      ];
   const vxSubSeg = makeSegmented(
     navBarWrap,
-    [
-      ['sw_var', '开关与变量'],
-      ['sounds', '系统音效微调'],
-      ['backups', '历史备份与一键回滚'],
-    ],
+    vxSubSegOptions,
     'sw_var',
     nextTab => switchSubTab(nextTab),
   );
   vxSubSeg.wrap.setAttribute('aria-label', 'VX Ace 高级功能子页');
 
+  const mvSubSegOptions = hasAutoBackup
+    ? [
+        ['sw_var', '开关与变量'],
+        ['backups', '存档自动备份'],
+        ['jct', '便携预设 (.jct.json)'],
+      ]
+    : [
+        ['sw_var', '开关与变量'],
+        ['jct', '便携预设 (.jct.json)'],
+      ];
   const mvSubSeg = makeSegmented(
     navBarWrap,
-    [
-      ['sw_var', '开关与变量'],
-      ['jct', '便携预设 (.jct.json)'],
-    ],
+    mvSubSegOptions,
     'sw_var',
     nextTab => switchSubTab(nextTab),
   );
@@ -1805,9 +2408,145 @@ export function createAdvancedView(hostApi) {
   soundsWrap.append(makeEmpty(ctx, '尚未读取系统音效', '点击「刷新音效表」查看 24 槽系统音效并一键静音。'));
   soundsPanel.append(soundsWrap);
 
-  // --- 子页 3：历史备份与一键回滚（仅 VX Ace） ---
-  const backupsPanel = el('section', '', 'jz-card jz-stack');
+  // --- 子页 3：自动备份（VX Ace / MV / MZ 通用）与 VX Ace 历史备份回滚 ---
+  const backupsPanel = el('div', '', 'jz-stack');
   backupsPanel.hidden = true;
+
+  // 区块 A：存档自动备份（可选，仅当后端声明能力时显示）
+  const autoBackupCard = el('section', '', 'jz-card jz-stack jz-rpg-auto-backup');
+  autoBackupCard.hidden = !hasAutoBackup;
+  const autoHead = el('div', '', 'jz-rpg-section-head');
+  const autoHeadLeft = el('div', '', 'jz-rpg-status-strip');
+  autoHeadLeft.append(el('h2', '存档自动备份（可选）'));
+  const autoStateBadge = el('span', '默认关闭', 'jz-badge jz-rpg-badge-off');
+  const autoCountBadge = el('span', '0 份快照', 'jz-badge');
+  autoHeadLeft.append(autoStateBadge, autoCountBadge);
+
+  const autoHeadActions = el('div', '', 'jz-rpg-actions');
+  const btnAutoRefresh = makeButton(
+    autoHeadActions,
+    '刷新自动备份',
+    () => hostApi.runTask(() => loadAutoBackupStatus(true)),
+  );
+  let btnAutoRunNow = null;
+  if (!isReadOnly) {
+    btnAutoRunNow = makeButton(
+      autoHeadActions,
+      '立即快照',
+      () => hostApi.runTask(() => runAutoBackupSnapshot()),
+      'jz-btn',
+    );
+  }
+  autoHead.append(autoHeadLeft, autoHeadActions);
+
+  const autoDesc = el(
+    'p',
+    '零注入外部轮询备份（支持 VX Ace / MV / MZ）：默认关闭不写盘不启线程；按 SHA-256 去重并存放于游戏目录外部隔离区，恢复前自动留存 pre_restore 快照。',
+    'jz-muted',
+  );
+  const autoMetaStrip = el('div', '', 'jz-rpg-status-strip');
+  autoMetaStrip.hidden = true;
+  const autoEmptyWrap = el('div', '', 'jz-stack');
+  const autoBodyWrap = el('div', '', 'jz-stack');
+  autoBodyWrap.hidden = true;
+
+  const autoControlsWrap = el('div', '', 'jz-stack jz-rpg-auto-controls');
+  let autoToggleCard = null;
+  let autoIntervalIn = null;
+  let autoMaxSnapsIn = null;
+  let autoMaxMbIn = null;
+  let autoIncludeAutoChk = null;
+  let autoIncludeSysChk = null;
+  let btnAutoSaveCfg = null;
+
+  if (hasAutoBackup) {
+    autoToggleCard = makeToggleCard(autoControlsWrap, {
+      icon: '🛡️',
+      title: '启用存档自动备份',
+      desc: '开启后按设定间隔轮询存档改动并自动留档；关闭后立即回收后台守护线程',
+      checked: false,
+      onText: '已开启',
+      offText: '已关闭',
+      disabled: isReadOnly,
+      onToggle: next => {
+        if (isReadOnly) return false;
+        hostApi.runTask(async () => {
+          try {
+            await saveAutoBackupConfig(next);
+          } catch (err) {
+            if (!viewDisposed && autoToggleCard) {
+              autoToggleCard.setChecked(!next);
+            }
+            throw err;
+          }
+        });
+        return true;
+      },
+    });
+
+    const autoForm = el('div', '', 'jz-rpg-form-grid');
+    autoIntervalIn = makeField(autoForm, '间隔 (秒)', {
+      type: 'number',
+      min: 1,
+      max: 300,
+      step: 1,
+      value: 5,
+      disabled: isReadOnly,
+      inputClass: 'jz-rpg-input-sm',
+      ariaLabel: '自动备份间隔秒数',
+    });
+    autoMaxSnapsIn = makeField(autoForm, '最多保留 (份)', {
+      type: 'number',
+      min: 1,
+      max: 200,
+      step: 1,
+      value: 20,
+      disabled: isReadOnly,
+      inputClass: 'jz-rpg-input-sm',
+      ariaLabel: '自动备份最多保留份数',
+    });
+    autoMaxMbIn = makeField(autoForm, '容量上限 (MB)', {
+      type: 'number',
+      min: 8,
+      max: 2048,
+      step: 8,
+      value: 128,
+      disabled: isReadOnly,
+      inputClass: 'jz-rpg-input-sm',
+      ariaLabel: '自动备份容量上限 MB',
+    });
+    autoIncludeAutoChk = makeField(autoForm, '包含自动存档 (AutoSave)', {
+      type: 'checkbox',
+      value: true,
+      disabled: isReadOnly,
+    });
+    autoIncludeSysChk = makeField(autoForm, '包含系统存档 (SystemSave)', {
+      type: 'checkbox',
+      value: false,
+      disabled: isReadOnly,
+    });
+    if (!isReadOnly) {
+      btnAutoSaveCfg = makeButton(
+        autoForm,
+        '保存自动备份设置',
+        () => hostApi.runTask(() => saveAutoBackupConfig(autoToggleCard ? autoToggleCard.isChecked() : false)),
+        'jz-btn',
+      );
+    }
+    autoControlsWrap.append(autoForm);
+  }
+
+  const autoSnapsWrap = el('div', '', 'jz-stack');
+  autoSnapsWrap.append(makeEmpty(ctx, '暂无自动备份快照', '点击「立即快照」或开启自动备份开关后，此处将显示历史快照列表。'));
+  const autoDiffSelectBar = el('div', '', 'jz-rpg-status-strip');
+  autoDiffSelectBar.hidden = true;
+  const autoDiffWrap = el('div', '', 'jz-stack jz-rpg-auto-diff');
+  autoDiffWrap.hidden = true;
+  autoBodyWrap.append(autoControlsWrap, autoDiffSelectBar, autoSnapsWrap, autoDiffWrap);
+  autoBackupCard.append(autoHead, autoDesc, autoMetaStrip, autoEmptyWrap, autoBodyWrap);
+
+  // 区块 B：历史备份与一键回滚（仅 VX Ace _versions/）
+  const vxBackupsCard = el('section', '', 'jz-card jz-stack');
   const backupsHead = el('div', '', 'jz-rpg-section-head');
   const backupsHeadLeft = el('div', '', 'jz-rpg-status-strip');
   backupsHeadLeft.append(el('h2', '历史备份与一键回滚'));
@@ -1821,10 +2560,12 @@ export function createAdvancedView(hostApi) {
   );
   backupsHead.prepend(backupsHeadLeft);
   const backupsDesc = el('p', '', 'jz-muted');
-  backupsPanel.append(backupsHead, backupsDesc);
+  vxBackupsCard.append(backupsHead, backupsDesc);
   const backupsWrap = el('div', '', 'jz-stack');
   backupsWrap.append(makeEmpty(ctx, '尚未加载备份列表', '点击「刷新备份列表」扫描最近自动留底的历史版本。'));
-  backupsPanel.append(backupsWrap);
+  vxBackupsCard.append(backupsWrap);
+
+  backupsPanel.append(autoBackupCard, vxBackupsCard);
 
   // --- 子页 4：便携预设 .jct.json（仅 MV/MZ） ---
   const jctPanel = el('section', '', 'jz-card jz-stack');
@@ -1867,7 +2608,39 @@ export function createAdvancedView(hostApi) {
   jctPre.hidden = true;
   jctPanel.append(jctHead, jctBadge, jctEmptyWrap, jctPre);
 
-  root.append(navBarWrap, swVarPanel, soundsPanel, backupsPanel, jctPanel);
+  // --- 子页 5：VX Ace 运行体检（Doctor，仅 VX Ace 且后端声明能力时显示） ---
+  const doctorPanel = el('section', '', 'jz-card jz-stack');
+  doctorPanel.hidden = true;
+  const doctorHead = el('div', '', 'jz-rpg-section-head');
+  const doctorHeadLeft = el('div', '', 'jz-rpg-status-strip');
+  doctorHeadLeft.append(el('h2', '🩺 运行体检 (VX Ace Doctor)'));
+  const doctorStatusBadge = el('span', '未体检', 'jz-badge');
+  doctorHeadLeft.append(doctorStatusBadge);
+  const doctorActions = el('div', '', 'jz-rpg-actions');
+  const doctorIncludeLiveChk = makeField(doctorActions, '包含活进程检测', {
+    type: 'checkbox',
+    value: true,
+    ariaLabel: '体检包含活进程检测',
+  });
+  const btnRunDoctor = makeButton(
+    doctorActions,
+    '一键运行体检',
+    () => hostApi.runTask(() => runVxDoctor()),
+    'jz-btn',
+  );
+  doctorHead.append(doctorHeadLeft, doctorActions);
+  const doctorDesc = el(
+    'p',
+    '纯只读四维体检：检查 32 位主程序 4GB LAA、存档对象图与高密地图压力、errors.txt 报错中文归因，以及运行中进程内存/GDI/USER 句柄与注入 DLL。',
+    'jz-muted',
+  );
+  const doctorWrap = el('div', '', 'jz-stack');
+  doctorWrap.append(
+    makeEmpty(ctx, '尚未运行体检', '点击右上角「一键运行体检」，排查高密地图卡顿、2GB 闪退与报错日志根因。'),
+  );
+  doctorPanel.append(doctorHead, doctorDesc, doctorWrap);
+
+  root.append(navBarWrap, swVarPanel, soundsPanel, backupsPanel, doctorPanel, jctPanel);
 
   function isSwVarReady() {
     const mode = hostApi.getMode();
@@ -1891,6 +2664,14 @@ export function createAdvancedView(hostApi) {
     return String(hostApi.getVxState()?.gameDir || '');
   }
 
+  function currentAutoDir() {
+    return String(hostApi.getAutoBackupGameDir?.() || '').trim();
+  }
+
+  function currentAutoDirKey() {
+    return `${hostApi.getMode()}:${currentAutoDir()}`;
+  }
+
   function getSaveBackupDirLabel() {
     const vx = hostApi.getVxState();
     if (!vx?.loaded) return '存档目录 _versions/';
@@ -1905,7 +2686,9 @@ export function createAdvancedView(hostApi) {
 
   function switchSubTab(nextTab) {
     const mode = hostApi.getMode();
-    const allowed = mode === 'vxace' ? ['sw_var', 'sounds', 'backups'] : ['sw_var', 'jct'];
+    const vxAllowed = hasVxDoctor ? ['sw_var', 'sounds', 'backups', 'doctor'] : ['sw_var', 'sounds', 'backups'];
+    const mvAllowed = hasAutoBackup ? ['sw_var', 'backups', 'jct'] : ['sw_var', 'jct'];
+    const allowed = mode === 'vxace' ? vxAllowed : mvAllowed;
     activeSubTab = allowed.includes(nextTab) ? nextTab : 'sw_var';
     syncSubTabVisibility();
     triggerSubTabAutoLoad();
@@ -1914,13 +2697,15 @@ export function createAdvancedView(hostApi) {
   function syncSubTabVisibility() {
     const mode = hostApi.getMode();
     const isVx = mode === 'vxace';
+    const vxAllowed = hasVxDoctor ? ['sw_var', 'sounds', 'backups', 'doctor'] : ['sw_var', 'sounds', 'backups'];
+    const mvAllowed = hasAutoBackup ? ['sw_var', 'backups', 'jct'] : ['sw_var', 'jct'];
     vxSubSeg.wrap.hidden = !isVx;
     mvSubSeg.wrap.hidden = isVx;
 
-    if (isVx && !['sw_var', 'sounds', 'backups'].includes(activeSubTab)) {
+    if (isVx && !vxAllowed.includes(activeSubTab)) {
       activeSubTab = 'sw_var';
     }
-    if (!isVx && !['sw_var', 'jct'].includes(activeSubTab)) {
+    if (!isVx && !mvAllowed.includes(activeSubTab)) {
       activeSubTab = 'sw_var';
     }
     if (isVx) vxSubSeg.setValue(activeSubTab);
@@ -1928,7 +2713,10 @@ export function createAdvancedView(hostApi) {
 
     swVarPanel.hidden = activeSubTab !== 'sw_var';
     soundsPanel.hidden = !isVx || activeSubTab !== 'sounds';
-    backupsPanel.hidden = !isVx || activeSubTab !== 'backups';
+    backupsPanel.hidden = activeSubTab !== 'backups' || (!isVx && !hasAutoBackup);
+    doctorPanel.hidden = !isVx || !hasVxDoctor || activeSubTab !== 'doctor';
+    autoBackupCard.hidden = !hasAutoBackup;
+    vxBackupsCard.hidden = !isVx;
     jctPanel.hidden = isVx || activeSubTab !== 'jct';
 
     swTitle.textContent = isVx ? '全局开关 (Switches)' : '实时开关 ($gameSwitches)';
@@ -2306,6 +3094,478 @@ export function createAdvancedView(hostApi) {
     }
   }
 
+  function clearAutoDiffResult() {
+    autoDiffGen += 1;
+    clearDomHandlers(autoDiffWrap);
+    autoDiffWrap.replaceChildren();
+    autoDiffWrap.hidden = true;
+  }
+
+  function renderAutoDiffSelectBar() {
+    clearDomHandlers(autoDiffSelectBar);
+    autoDiffSelectBar.replaceChildren();
+    if (!hasAutoBackupDiff || !selectedDiffSnapId) {
+      autoDiffSelectBar.hidden = true;
+      return;
+    }
+    autoDiffSelectBar.append(
+      el('span', `已选对比基准：${selectedDiffSnapId}（请点击另一份快照的「对比所选」）`, 'jz-badge jz-rpg-badge-on'),
+    );
+    makeButton(
+      autoDiffSelectBar,
+      '取消所选',
+      () => {
+        selectedDiffSnapId = '';
+        renderAutoDiffSelectBar();
+        if (lastAutoStatusData) {
+          renderAutoBackupState(lastAutoStatusData, currentAutoDirKey(), autoGen);
+        }
+      },
+      'jz-rpg-chip-btn',
+    );
+    autoDiffSelectBar.hidden = false;
+  }
+
+  function renderAutoBackupDiff(diff) {
+    clearDomHandlers(autoDiffWrap);
+    autoDiffWrap.replaceChildren();
+    if (!diff || typeof diff !== 'object') {
+      autoDiffWrap.hidden = true;
+      return;
+    }
+
+    const modeLabel = diff.mode === 'snapshot_vs_snapshot'
+      ? `快照对比：${diff.snapshot_id_a} vs ${diff.snapshot_id_b}`
+      : `快照对比当前存档：${diff.snapshot_id_a} vs 当前 ${diff.save_name || ''}`.trim();
+
+    const head = el('div', '', 'jz-rpg-section-head');
+    const headLeft = el('div', '', 'jz-rpg-status-strip');
+    headLeft.append(el('h3', modeLabel));
+    headLeft.append(el('span', String(diff.engine || '').toUpperCase(), 'jz-badge'));
+    headLeft.append(
+      el(
+        'span',
+        diff.same_bytes ? '字节完全一致' : '存在差异',
+        diff.same_bytes ? 'jz-badge jz-rpg-badge-ok' : 'jz-badge jz-rpg-badge-warn',
+      ),
+    );
+    const headBtns = el('div', '', 'jz-rpg-actions');
+    makeButton(headBtns, '关闭对比', () => clearAutoDiffResult(), 'jz-rpg-chip-btn');
+    head.append(headLeft, headBtns);
+    autoDiffWrap.append(head);
+
+    const sizeDelta = diff.size_delta;
+    const sizeDeltaText = typeof sizeDelta === 'number' ? `${sizeDelta >= 0 ? '+' : ''}${sizeDelta} B` : '—';
+    const mtimeDelta = diff.mtime_delta_sec;
+    const mtimeText = typeof mtimeDelta === 'number' ? `${mtimeDelta >= 0 ? '+' : ''}${mtimeDelta}s` : '—';
+    const metaStrip = el('div', '', 'jz-rpg-status-strip');
+    metaStrip.append(
+      el('span', `体积差: ${sizeDeltaText}`, 'jz-badge'),
+      el('span', `时间差: ${mtimeText}`, 'jz-badge'),
+      el('span', `SHA-256: ${String(diff.sha256?.a || '').slice(0, 8)} → ${String(diff.sha256?.b || '缺失').slice(0, 8)}`, 'jz-badge'),
+    );
+    autoDiffWrap.append(metaStrip);
+
+    if (diff.current_save_missing) {
+      autoDiffWrap.append(el('p', '当前游戏目录中不存在同名存档文件。', 'jz-muted'));
+    }
+    if (diff.semantic_error) {
+      autoDiffWrap.append(el('p', `语义解析降级（已展示元信息差）：${diff.semantic_error}`, 'jz-muted'));
+    }
+
+    if (diff.semantic_available) {
+      const hdr = diff.header || {};
+      const loc = diff.location || {};
+      const gold = diff.gold || {};
+      const fmtLoc = target => (target && target.map_id !== null && target.map_id !== undefined
+        ? `#${target.map_id} ${target.map_name || ''} (${target.x ?? '?'}, ${target.y ?? '?'})`.trim()
+        : '—');
+      const gDelta = gold.delta;
+      const gDeltaStr = typeof gDelta === 'number' ? ` (${gDelta >= 0 ? '+' : ''}${gDelta})` : '';
+      const lDelta = hdr.lead_level_delta;
+      const lDeltaStr = typeof lDelta === 'number' ? ` (${lDelta >= 0 ? '+' : ''}${lDelta})` : '';
+
+      const kpi = el('div', '', 'jz-rpg-kpi-grid');
+      const cards = [
+        ['坐标与地图', `${fmtLoc(loc.a)} → ${fmtLoc(loc.b)}`],
+        ['游玩时间', `${hdr.a?.playtime_s || '—'} → ${hdr.b?.playtime_s || '—'}`],
+        ['领队等级', `${fmtVal(hdr.a?.lead_level)} → ${fmtVal(hdr.b?.lead_level)}${lDeltaStr}`],
+        ['金币变化', `${fmtVal(gold.a)} → ${fmtVal(gold.b)}${gDeltaStr}`],
+        [
+          '开关 / 变量 / 物品变化',
+          `${diff.switches_changed_total ?? 0} / ${diff.variables_changed_total ?? 0} / ${diff.items_changed_total ?? 0}`,
+        ],
+      ];
+      for (const [label, val] of cards) {
+        const box = el('div', '', 'jz-rpg-kpi');
+        box.append(el('span', label, 'jz-rpg-kpi-label'), el('strong', val, 'jz-rpg-kpi-value'));
+        kpi.append(box);
+      }
+      autoDiffWrap.append(kpi);
+
+      if (!diff.has_semantic_changes) {
+        autoDiffWrap.append(el('p', '两份 VX Ace 存档在坐标、游玩时间、等级、金币、开关、变量与物品上无语义差异。', 'jz-muted'));
+      }
+
+      if (Array.isArray(diff.switches_changed) && diff.switches_changed.length > 0) {
+        const truncNote = diff.switches_truncated ? `（已截断，共 ${diff.switches_changed_total} 项）` : '';
+        autoDiffWrap.append(el('h4', `开关变化 (${diff.switches_changed.length})${truncNote}`));
+        const { tbody } = makeTable(autoDiffWrap, ['ID', '开关名称', 'A (改前)', 'B (改后)']);
+        for (const sw of diff.switches_changed) {
+          const tr = el('tr');
+          tr.append(
+            el('td', String(sw.id), 'jz-rpg-mono'),
+            el('td', String(sw.name || '')),
+            el('td', fmtVal(sw.before), 'jz-rpg-mono'),
+            el('td', fmtVal(sw.after), 'jz-rpg-mono'),
+          );
+          tbody.append(tr);
+        }
+      }
+
+      if (Array.isArray(diff.variables_changed) && diff.variables_changed.length > 0) {
+        const truncNote = diff.variables_truncated ? `（已截断，共 ${diff.variables_changed_total} 项）` : '';
+        autoDiffWrap.append(el('h4', `变量变化 (${diff.variables_changed.length})${truncNote}`));
+        const { tbody } = makeTable(autoDiffWrap, ['ID', '变量名称', 'A (改前)', 'B (改后)', '差值']);
+        for (const vr of diff.variables_changed) {
+          const tr = el('tr');
+          const hasNum = typeof vr.delta === 'number';
+          tr.append(
+            el('td', String(vr.id), 'jz-rpg-mono'),
+            el('td', String(vr.name || '')),
+            el('td', fmtVal(vr.before), 'jz-rpg-mono'),
+            el('td', fmtVal(vr.after), 'jz-rpg-mono'),
+            el(
+              'td',
+              hasNum ? `${vr.delta >= 0 ? '+' : ''}${vr.delta}` : '—',
+              hasNum ? (vr.delta >= 0 ? 'jz-rpg-diff-pos' : 'jz-rpg-diff-neg') : 'jz-rpg-mono',
+            ),
+          );
+          tbody.append(tr);
+        }
+      }
+
+      if (Array.isArray(diff.items_changed) && diff.items_changed.length > 0) {
+        const truncNote = diff.items_truncated ? `（已截断，共 ${diff.items_changed_total} 项）` : '';
+        autoDiffWrap.append(el('h4', `物品 / 装备变化 (${diff.items_changed.length})${truncNote}`));
+        const { tbody } = makeTable(autoDiffWrap, ['类别', 'ID', '名称', 'A (改前)', 'B (改后)', '差值']);
+        for (const it of diff.items_changed) {
+          const tr = el('tr');
+          const d = Number(it.delta ?? 0);
+          tr.append(
+            el('td', INV_KIND_LABELS[it.kind] || String(it.kind || '')),
+            el('td', String(it.id), 'jz-rpg-mono'),
+            el('td', String(it.name || '')),
+            el('td', String(it.before), 'jz-rpg-mono'),
+            el('td', String(it.after), 'jz-rpg-mono'),
+            el('td', `${d >= 0 ? '+' : ''}${d}`, d >= 0 ? 'jz-rpg-diff-pos' : 'jz-rpg-diff-neg'),
+          );
+          tbody.append(tr);
+        }
+      }
+    } else {
+      const { tbody } = makeTable(autoDiffWrap, ['侧别', '来源', '文件名', '时间', '大小', 'SHA-256']);
+      for (const [label, side] of [['A (基准)', diff.a], ['B (目标)', diff.b]]) {
+        const tr = el('tr');
+        tr.append(
+          el('td', label),
+          el('td', side?.source === 'current' ? '当前存档' : `快照 ${side?.snapshot_id || ''}`, 'jz-rpg-mono'),
+          el('td', String(side?.save_name || '—'), 'jz-rpg-mono'),
+          el('td', fmtBackupTime(side), 'jz-rpg-mono'),
+          el('td', side?.exists ? fmtBytes(side?.size) : '不存在', 'jz-rpg-mono'),
+          el('td', String(side?.sha256 || '—').slice(0, 12), 'jz-rpg-mono'),
+        );
+        tbody.append(tr);
+      }
+    }
+
+    autoDiffWrap.hidden = false;
+  }
+
+  async function runAutoBackupDiff(dir, snapIdA, snapIdB = null) {
+    if (!hasAutoBackupDiff) return;
+    const expectedKey = currentAutoDirKey();
+    const stamp = ++autoDiffGen;
+    const params = { game_dir: dir, snapshot_id_a: snapIdA };
+    if (snapIdB) params.snapshot_id_b = snapIdB;
+    const res = await hostApi.fetchAutoBackupDiff(params);
+    if (viewDisposed || hostApi.isDisposed() || currentAutoDirKey() !== expectedKey || stamp !== autoDiffGen) {
+      return;
+    }
+    renderAutoBackupDiff(res);
+  }
+
+  function renderAutoBackupState(data, expectedKey, stamp) {
+    if (!hasAutoBackup) return;
+    if (viewDisposed || hostApi.isDisposed()) return;
+    lastAutoStatusData = data;
+
+    const dir = currentAutoDir();
+    if (!dir) {
+      selectedDiffSnapId = '';
+      renderAutoDiffSelectBar();
+      clearAutoDiffResult();
+      autoStateBadge.textContent = '默认关闭';
+      autoStateBadge.className = 'jz-badge jz-rpg-badge-off';
+      autoCountBadge.textContent = '0 份快照';
+      autoMetaStrip.hidden = true;
+      autoMetaStrip.replaceChildren();
+      autoBodyWrap.hidden = true;
+      autoEmptyWrap.replaceChildren(
+        makeEmpty(
+          ctx,
+          '尚未绑定游戏目录',
+          hostApi.getMode() === 'vxace'
+            ? '请先在顶部打开 VX Ace 游戏目录，即可按需开启存档自动备份与快照恢复。'
+            : '请先在顶部输入 MV / MZ 游戏文件夹路径并点击「自动识别并打开」，即可配置外部存档自动备份与快照恢复。',
+        ),
+      );
+      if (btnAutoRunNow) btnAutoRunNow.disabled = true;
+      return;
+    }
+
+    autoEmptyWrap.replaceChildren();
+    autoBodyWrap.hidden = false;
+    if (btnAutoRunNow) btnAutoRunNow.disabled = false;
+
+    const policy = data?.policy || {};
+    const enabled = Boolean(policy.enabled ?? data?.enabled);
+    const watcherRunning = Boolean(data?.watcher_running);
+    autoStateBadge.textContent = enabled ? (watcherRunning ? '自动守护中' : '已启用') : '已关闭';
+    autoStateBadge.className = enabled ? 'jz-badge jz-rpg-badge-on' : 'jz-badge jz-rpg-badge-off';
+
+    const snapshots = normalizeList(data, 'snapshots');
+    if (selectedDiffSnapId && !snapshots.some(s => String(s.snapshot_id || '') === selectedDiffSnapId)) {
+      selectedDiffSnapId = '';
+    }
+    renderAutoDiffSelectBar();
+
+    const snapCount = Number(data?.snapshot_count ?? snapshots.length);
+    const totalBytes = Number(data?.total_bytes ?? 0);
+    autoCountBadge.textContent = totalBytes > 0
+      ? `共 ${snapCount} 份快照 · ${fmtBytes(totalBytes)}`
+      : `共 ${snapCount} 份快照`;
+
+    autoMetaStrip.replaceChildren();
+    const engText = String(data?.engine || '').toUpperCase() || '未识别';
+    autoMetaStrip.append(
+      el('span', `引擎: ${engText}`, 'jz-badge'),
+      el('span', `监控存档: ${Number(data?.save_count ?? 0)} 个`, 'jz-badge'),
+    );
+    if (data?.last_backup_at) {
+      autoMetaStrip.append(el('span', `最近备份: ${fmtBackupTime({ created_at: data.last_backup_at })}`, 'jz-badge'));
+    }
+    if (data?.config_load_failed) {
+      autoMetaStrip.append(el('span', '配置读取异常（已暂停覆盖）', 'jz-badge jz-rpg-badge-warn'));
+    }
+    autoMetaStrip.hidden = false;
+
+    if (autoToggleCard) autoToggleCard.setChecked(enabled);
+    if (autoIntervalIn && policy.interval_sec !== undefined) autoIntervalIn.value = String(policy.interval_sec);
+    if (autoMaxSnapsIn && policy.max_snapshots !== undefined) autoMaxSnapsIn.value = String(policy.max_snapshots);
+    if (autoMaxMbIn && policy.max_total_mb !== undefined) autoMaxMbIn.value = String(policy.max_total_mb);
+    if (autoIncludeAutoChk && policy.include_autosave !== undefined) {
+      autoIncludeAutoChk.checked = Boolean(policy.include_autosave);
+    }
+    if (autoIncludeSysChk && policy.include_system_save !== undefined) {
+      autoIncludeSysChk.checked = Boolean(policy.include_system_save);
+    }
+
+    clearDomHandlers(autoSnapsWrap);
+    autoSnapsWrap.replaceChildren();
+    if (snapshots.length === 0) {
+      autoSnapsWrap.append(
+        makeEmpty(
+          ctx,
+          '暂无自动备份快照',
+          '当前未写盘生成快照；可点击右上角「立即快照」手动拍摄首份快照，或开启上方「启用存档自动备份」开关。',
+        ),
+      );
+      return;
+    }
+
+    const showActionCol = !isReadOnly || hasAutoBackupDiff;
+    const actionHeader = !isReadOnly
+      ? (hasAutoBackupDiff ? '对比 / 恢复' : '安全恢复')
+      : '只读对比';
+    const headers = showActionCol
+      ? ['时间', '存档文件', '触发方式', '大小', 'SHA-256', actionHeader]
+      : ['时间', '存档文件', '触发方式', '大小', 'SHA-256'];
+    const { tbody } = makeTable(autoSnapsWrap, headers);
+
+    for (const snap of snapshots) {
+      const snapId = String(snap.snapshot_id || '');
+      const saveName = String(snap.save_name || '—');
+      const reasonLabel = formatAutoBackupReason(snap.reason);
+      const shaShort = String(snap.sha256 || '').slice(0, 10) || '—';
+
+      const tr = el('tr');
+      if (selectedDiffSnapId && selectedDiffSnapId === snapId) {
+        tr.classList.add('jz-rpg-row-selected');
+      }
+      const reasonTd = el('td');
+      reasonTd.append(
+        el(
+          'span',
+          reasonLabel,
+          snap.reason === 'watch' ? 'jz-badge jz-rpg-badge-on' : 'jz-badge',
+        ),
+      );
+      tr.append(
+        el('td', fmtBackupTime(snap), 'jz-rpg-mono'),
+        el('td', saveName, 'jz-rpg-mono'),
+        reasonTd,
+        el('td', fmtBytes(snap.size), 'jz-rpg-mono'),
+        el('td', shaShort, 'jz-rpg-mono'),
+      );
+      if (showActionCol) {
+        const td = el('td', '', 'jz-rpg-col-actions');
+        const box = el('div', '', 'jz-rpg-row-actions');
+        if (hasAutoBackupDiff) {
+          makeButton(
+            box,
+            '对比当前',
+            () => {
+              if (stamp !== autoGen || currentAutoDirKey() !== expectedKey) return;
+              hostApi.runTask(() => runAutoBackupDiff(dir, snapId, null));
+            },
+            'jz-rpg-chip-btn',
+          );
+          const isSelectedBase = selectedDiffSnapId === snapId;
+          makeButton(
+            box,
+            isSelectedBase ? '已选基准' : '对比所选',
+            () => {
+              if (stamp !== autoGen || currentAutoDirKey() !== expectedKey) return;
+              if (!selectedDiffSnapId) {
+                selectedDiffSnapId = snapId;
+                renderAutoBackupState(data, expectedKey, stamp);
+                hostApi.setNotice(`已选定基准快照 ${snapId}，请点击另一份快照的「对比所选」`);
+                return;
+              }
+              if (selectedDiffSnapId === snapId) {
+                selectedDiffSnapId = '';
+                renderAutoBackupState(data, expectedKey, stamp);
+                return;
+              }
+              const baseId = selectedDiffSnapId;
+              hostApi.runTask(() => runAutoBackupDiff(dir, baseId, snapId));
+            },
+            'jz-rpg-chip-btn',
+          );
+        }
+        if (!isReadOnly) {
+          makeButton(
+            box,
+            '预检',
+            () => {
+              if (stamp !== autoGen || currentAutoDirKey() !== expectedKey) return;
+              hostApi.runTask(() => hostApi.restoreAutoBackup({
+                game_dir: dir,
+                snapshot_id: snapId,
+                dry_run: true,
+              }));
+            },
+            'jz-rpg-chip-btn',
+          );
+          makeButton(
+            box,
+            '↩️ 恢复',
+            () => {
+              if (stamp !== autoGen || currentAutoDirKey() !== expectedKey) return;
+              hostApi.runTask(async () => {
+                const res = await hostApi.restoreAutoBackup({
+                  game_dir: dir,
+                  snapshot_id: snapId,
+                });
+                if (!viewDisposed && !hostApi.isDisposed() && res?.restored) {
+                  await loadAutoBackupStatus(true);
+                }
+              });
+            },
+            'jz-rpg-chip-btn jz-rpg-write-btn',
+          );
+        }
+        td.append(box);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+  }
+
+  function collectAutoPolicy(enabledFlag) {
+    const intervalSec = parseStrictFiniteNumber(autoIntervalIn?.value, '自动备份间隔(秒)', {
+      min: 1,
+      max: 300,
+    });
+    const maxSnapshots = parseStrictInt(autoMaxSnapsIn?.value, '最多保留份数', {
+      min: 1,
+      max: 200,
+    });
+    const maxTotalMb = parseStrictInt(autoMaxMbIn?.value, '容量上限(MB)', {
+      min: 8,
+      max: 2048,
+    });
+    return {
+      enabled: Boolean(enabledFlag),
+      interval_sec: intervalSec,
+      max_snapshots: maxSnapshots,
+      max_total_mb: maxTotalMb,
+      include_autosave: Boolean(autoIncludeAutoChk?.checked),
+      include_system_save: Boolean(autoIncludeSysChk?.checked),
+    };
+  }
+
+  async function loadAutoBackupStatus(force = false) {
+    if (!hasAutoBackup) return;
+    const dir = currentAutoDir();
+    const expectedKey = currentAutoDirKey();
+    if (!dir) {
+      autoLoadedKey = '';
+      renderAutoBackupState(null, expectedKey, ++autoGen);
+      return;
+    }
+    if (!force && autoLoadedKey === expectedKey) return;
+
+    const stamp = ++autoGen;
+    const res = await hostApi.fetchAutoBackupStatus({ game_dir: dir, limit: 30 });
+    if (viewDisposed || hostApi.isDisposed() || currentAutoDirKey() !== expectedKey || stamp !== autoGen) {
+      return;
+    }
+    autoLoadedKey = expectedKey;
+    renderAutoBackupState(res, expectedKey, stamp);
+  }
+
+  async function saveAutoBackupConfig(enabledFlag) {
+    const dir = currentAutoDir();
+    if (!dir) throw new Error('请先打开或识别一个游戏目录');
+    const expectedKey = currentAutoDirKey();
+    const policy = collectAutoPolicy(enabledFlag);
+    const stamp = ++autoGen;
+    const res = await hostApi.configureAutoBackup({
+      game_dir: dir,
+      ...policy,
+    });
+    if (viewDisposed || hostApi.isDisposed() || currentAutoDirKey() !== expectedKey || stamp !== autoGen) {
+      return;
+    }
+    autoLoadedKey = expectedKey;
+    renderAutoBackupState(res, expectedKey, stamp);
+  }
+
+  async function runAutoBackupSnapshot() {
+    const dir = currentAutoDir();
+    if (!dir) throw new Error('请先打开或识别一个游戏目录');
+    const expectedKey = currentAutoDirKey();
+    const stamp = ++autoGen;
+    const res = await hostApi.runAutoBackupNow({ game_dir: dir });
+    if (viewDisposed || hostApi.isDisposed() || currentAutoDirKey() !== expectedKey || stamp !== autoGen) {
+      return;
+    }
+    autoLoadedKey = expectedKey;
+    renderAutoBackupState(res?.status || res, expectedKey, stamp);
+  }
+
   async function loadVxBackups(force = false) {
     const vx = hostApi.getVxState();
     if (hostApi.getMode() !== 'vxace' || !vx?.loaded) {
@@ -2379,6 +3639,184 @@ export function createAdvancedView(hostApi) {
     }
   }
 
+  function renderVxDoctorReport(report) {
+    clearDomHandlers(doctorWrap);
+    doctorWrap.replaceChildren();
+    if (!report || typeof report !== 'object') {
+      doctorStatusBadge.textContent = '未体检';
+      doctorStatusBadge.className = 'jz-badge';
+      doctorWrap.append(
+        makeEmpty(ctx, '尚未运行体检', '点击右上角「一键运行体检」，排查高密地图卡顿、2GB 闪退与报错日志根因。'),
+      );
+      return;
+    }
+
+    const level = String(report.summary_level || 'ok').toLowerCase();
+    doctorStatusBadge.textContent = DOCTOR_LEVEL_ZH[level] || level.toUpperCase();
+    doctorStatusBadge.className = level === 'critical'
+      ? 'jz-badge jz-rpg-badge-crit'
+      : (level === 'warn' ? 'jz-badge jz-rpg-badge-warn' : 'jz-badge jz-rpg-badge-ok');
+
+    const fc = report.findings_count || {};
+    const summaryStrip = el('div', '', 'jz-rpg-status-strip');
+    summaryStrip.append(
+      el('span', `高危: ${fc.critical ?? 0}`, (fc.critical ?? 0) > 0 ? 'jz-badge jz-rpg-badge-crit' : 'jz-badge'),
+      el('span', `警告: ${fc.warn ?? 0}`, (fc.warn ?? 0) > 0 ? 'jz-badge jz-rpg-badge-warn' : 'jz-badge'),
+      el('span', `提示: ${fc.info ?? 0}`, 'jz-badge'),
+    );
+    if (report.via_symlink_wrapper) {
+      summaryStrip.append(el('span', '经 MTool 联接只读解析', 'jz-badge'));
+    }
+    doctorWrap.append(summaryStrip);
+
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    if (findings.length > 0) {
+      doctorWrap.append(el('h3', `告警与修复建议 (${findings.length})`));
+      const fList = el('div', '', 'jz-rpg-finding-list');
+      for (const item of findings) {
+        const sev = String(item.severity || 'info').toLowerCase();
+        const card = el('div', '', `jz-rpg-finding jz-rpg-finding-${sev}`);
+        const top = el('div', '', 'jz-rpg-status-strip');
+        top.append(
+          el(
+            'span',
+            DOCTOR_SEV_ZH[sev] || sev.toUpperCase(),
+            sev === 'critical' ? 'jz-badge jz-rpg-badge-crit' : (sev === 'warn' ? 'jz-badge jz-rpg-badge-warn' : 'jz-badge'),
+          ),
+          el('span', String(item.title || ''), 'jz-rpg-finding-title'),
+        );
+        card.append(top);
+        if (item.detail) card.append(el('p', String(item.detail), 'jz-rpg-finding-detail'));
+        if (item.suggestion) card.append(el('p', `建议：${item.suggestion}`, 'jz-rpg-finding-suggest'));
+        fList.append(card);
+      }
+      doctorWrap.append(fList);
+    } else {
+      doctorWrap.append(makeEmpty(ctx, '体检通过（健康）', '未检测到 2GB LAA 缺失、存档膨胀、高密位图震荡或报错日志风险。'));
+    }
+
+    const grid = el('div', '', 'jz-rpg-doctor-grid');
+
+    // 1. 4GB LAA
+    const laa = report.laa || {};
+    const laaBox = el('div', '', 'jz-rpg-doctor-box');
+    laaBox.append(el('h3', '1. 主程序 4GB LAA 检查'));
+    if (laa.found) {
+      if (laa.valid_pe) {
+        laaBox.append(
+          el(
+            'span',
+            laa.laa_enabled ? '已开启 4GB LAA' : (laa.needs_laa_patch ? '未开启 LAA（仅 2GB 上限）' : '非 32 位 PE'),
+            laa.laa_enabled ? 'jz-badge jz-rpg-badge-ok' : 'jz-badge jz-rpg-badge-warn',
+          ),
+          el('p', `格式: ${laa.pe_format || '—'} / ${laa.machine_name || '—'} · Characteristics=${laa.characteristics_hex || '—'}`, 'jz-rpg-mono'),
+        );
+      } else {
+        laaBox.append(el('p', `PE 头解析异常：${laa.error || laa.error_code || '未知错误'}`));
+      }
+    } else {
+      laaBox.append(el('p', '未在游戏根目录找到主程序 .exe。'));
+    }
+    grid.append(laaBox);
+
+    // 2. 存档与高密地图指标
+    const sm = report.save_map || {};
+    const smBox = el('div', '', 'jz-rpg-doctor-box');
+    smBox.append(el('h3', '2. 存档膨胀与高密地图'));
+    if (sm.has_save) {
+      smBox.append(
+        el('p', `存档: ${sm.save_name || '—'} (${sm.save_size_mb ?? '—'} MiB) · 对象 ${sm.total_objects ?? 0} / 节点 ${sm.total_ast_nodes ?? 0}`, 'jz-rpg-mono'),
+        el(
+          'p',
+          `地图 #${sm.map_id ?? '—'} · 活跃事件 ${sm.active_events ?? 0} · 并行事件 ${sm.parallel_events ?? 0} · 行走图种类 ${sm.unique_character_names ?? 0}`,
+          'jz-rpg-mono',
+        ),
+        el(
+          'p',
+          `激活并行公共事件: ${sm.active_parallel_common_events ?? 0} · 地图缩放模式: ${sm.zoom_mode ? '已开启' : '关闭'}`,
+        ),
+      );
+      if (Array.isArray(sm.top_bloat_keys) && sm.top_bloat_keys.length > 0) {
+        const topDesc = sm.top_bloat_keys
+          .slice(0, 3)
+          .map(k => `${k.key}(${(Number(k.byte_ratio || 0) * 100).toFixed(1)}%)`)
+          .join(' / ');
+        smBox.append(el('p', `体积占比前键: ${topDesc}`, 'jz-rpg-mono'));
+      }
+    } else {
+      smBox.append(el('p', '未检测到可分析的 .rvdata2 存档。'));
+    }
+    grid.append(smBox);
+
+    // 3. errors.txt 归因
+    const elog = report.errors_log || {};
+    const elogBox = el('div', '', 'jz-rpg-doctor-box');
+    elogBox.append(el('h3', '3. errors.txt 报错日志归因'));
+    if (elog.exists && elog.latest) {
+      const latest = elog.latest;
+      elogBox.append(
+        el('p', `共 ${elog.entries_count ?? 1} 条记录 · 最新: ${latest.exception_class || '未知异常'}${latest.script_location ? ` (${latest.script_location})` : ''}`, 'jz-rpg-mono'),
+        el('p', `归因: ${latest.diagnosis_zh || '—'}`),
+      );
+      if (latest.suggestion_zh) elogBox.append(el('p', `建议: ${latest.suggestion_zh}`));
+    } else if (elog.exists) {
+      elogBox.append(el('p', '存在 errors.txt，但未解析出有效异常堆栈。'));
+    } else {
+      elogBox.append(el('p', '目录中未发现 errors.txt 报错日志。'));
+    }
+    grid.append(elogBox);
+
+    // 4. 活进程指标
+    const live = report.live || {};
+    const liveBox = el('div', '', 'jz-rpg-doctor-box');
+    liveBox.append(el('h3', '4. 活进程运行指标'));
+    if (live.skipped) {
+      liveBox.append(el('p', '本次已跳过活进程检测（未勾选包含活进程检测）。'));
+    } else if (live.running) {
+      const ratioStr = typeof live.memory_pressure_ratio === 'number'
+        ? `（${(live.memory_pressure_ratio * 100).toFixed(1)}% / ${live.va_limit_gb ?? 2}GB）`
+        : '';
+      liveBox.append(
+        el('p', `PID ${live.pid ?? '—'} (${live.name || 'Game.exe'})`, 'jz-rpg-mono'),
+        el('p', `虚拟内存: ${live.virtual_mb ?? '—'} MiB · 私有内存: ${live.private_mb ?? '—'} MiB ${ratioStr}`, 'jz-rpg-mono'),
+        el('p', `GDI 句柄: ${fmtVal(live.gdi_handles)} · USER 句柄: ${fmtVal(live.user_handles)} · 总句柄: ${fmtVal(live.handle_count)}`, 'jz-rpg-mono'),
+      );
+      const dlls = Array.isArray(live.non_system_dlls) ? live.non_system_dlls : [];
+      if (dlls.length > 0) {
+        const preview = dlls.slice(0, 5).map(d => `${d.name}(${d.category})`).join(', ');
+        liveBox.append(el('p', `非系统模块 (${dlls.length}): ${preview}`, 'jz-rpg-mono'));
+      } else {
+        liveBox.append(el('p', '未检测到可疑非系统注入 DLL。'));
+      }
+    } else {
+      liveBox.append(el('p', '未检测到与当前游戏目录匹配的运行中进程。'));
+    }
+    grid.append(liveBox);
+
+    doctorWrap.append(grid);
+  }
+
+  async function runVxDoctor() {
+    const vx = hostApi.getVxState();
+    if (hostApi.getMode() !== 'vxace' || !vx?.loaded) {
+      throw new Error('请先打开 VX Ace 游戏目录后再运行体检');
+    }
+    const vxStamp = hostApi.getVxGen();
+    const stamp = ++doctorGen;
+    const params = {
+      game_dir: vx.gameDir,
+      include_live: doctorIncludeLiveChk.checked ? '1' : '0',
+    };
+    if (vx.selectedSave) params.save_name = vx.selectedSave;
+    const report = await hostApi.fetchVxDoctor(params);
+    if (viewDisposed || hostApi.isDisposed() || vxStamp !== hostApi.getVxGen() || stamp !== doctorGen) {
+      return;
+    }
+    renderVxDoctorReport(report);
+    const levelLabel = DOCTOR_LEVEL_ZH[String(report?.summary_level || 'ok').toLowerCase()] || '完成';
+    hostApi.setNotice(`VX Ace 运行体检完成：${levelLabel}`);
+  }
+
   function renderJct() {
     const bundle = hostApi.getMvState()?.lastJct || lastLocalJct || null;
     jctEmptyWrap.replaceChildren();
@@ -2444,15 +3882,27 @@ export function createAdvancedView(hostApi) {
       return;
     }
     if (activeSubTab === 'backups') {
-      if (hostApi.getMode() === 'vxace' && hostApi.getVxState()?.loaded) {
-        if (backupsLoadedKey !== currentVxDirKey()) {
-          hostApi.runTask(() => loadVxBackups(false));
+      if (hasAutoBackup) {
+        if (currentAutoDir()) {
+          if (autoLoadedKey !== currentAutoDirKey()) {
+            hostApi.runTask(() => loadAutoBackupStatus(false));
+          }
+        } else {
+          renderAutoBackupState(null, currentAutoDirKey(), ++autoGen);
         }
-      } else {
-        backupsCountBadge.textContent = '0 条备份';
-        backupsWrap.replaceChildren(
-          makeEmpty(ctx, '尚未加载 VX Ace 游戏目录', '请先打开 VX Ace 游戏目录后再查看历史备份。'),
-        );
+      }
+      if (hostApi.getMode() === 'vxace') {
+        if (hostApi.getVxState()?.loaded) {
+          if (backupsLoadedKey !== currentVxDirKey()) {
+            hostApi.runTask(() => loadVxBackups(false));
+          }
+        } else {
+          backupsCountBadge.textContent = '0 条备份';
+          clearDomHandlers(backupsWrap);
+          backupsWrap.replaceChildren(
+            makeEmpty(ctx, '尚未加载 VX Ace 游戏目录', '请先打开 VX Ace 游戏目录后再查看历史备份。'),
+          );
+        }
       }
       return;
     }
@@ -2513,8 +3963,15 @@ export function createAdvancedView(hostApi) {
     if (backups) {
       backupsLoadedKey = '';
       backupGen++;
-      if (isVisible && isVx && activeSubTab === 'backups' && hostApi.getVxState()?.loaded) {
-        tasks.push(loadVxBackups(true));
+      autoLoadedKey = '';
+      autoGen++;
+      if (isVisible && activeSubTab === 'backups') {
+        if (isVx && hostApi.getVxState()?.loaded) {
+          tasks.push(loadVxBackups(true));
+        }
+        if (hasAutoBackup && currentAutoDir()) {
+          tasks.push(loadAutoBackupStatus(true));
+        }
       }
     }
 
@@ -2543,6 +4000,17 @@ export function createAdvancedView(hostApi) {
       backupsLoadedKey = '';
       backupGen++;
     }
+    if (autoLoadedKey && autoLoadedKey !== currentAutoDirKey()) {
+      autoLoadedKey = '';
+      autoGen++;
+      selectedDiffSnapId = '';
+      lastAutoStatusData = null;
+      renderAutoDiffSelectBar();
+      clearAutoDiffResult();
+    }
+    if (hasAutoBackup && activeSubTab === 'backups' && !currentAutoDir()) {
+      renderAutoBackupState(null, currentAutoDirKey(), ++autoGen);
+    }
     if (activeSubTab === 'jct') renderJct();
   }
 
@@ -2556,12 +4024,18 @@ export function createAdvancedView(hostApi) {
     clearSwVar();
     soundGen++;
     backupGen++;
+    autoGen++;
+    autoDiffGen++;
+    doctorGen++;
+    selectedDiffSnapId = '';
+    lastAutoStatusData = null;
     swOffset = 0;
     swTotal = 0;
     varOffset = 0;
     varTotal = 0;
     soundsLoadedKey = '';
     backupsLoadedKey = '';
+    autoLoadedKey = '';
     lastLocalJct = null;
     swQuery.value = '';
     swOnlyOn.checked = false;
@@ -2577,7 +4051,19 @@ export function createAdvancedView(hostApi) {
     varWrap.replaceChildren(makeEmpty(ctx, '尚未查询变量', '点击「查询」按名称或 ID 浏览并修改全局变量。'));
     soundsWrap.replaceChildren(makeEmpty(ctx, '尚未读取系统音效', '点击「刷新音效表」查看 24 槽系统音效并一键静音。'));
     backupsCountBadge.textContent = '0 条备份';
+    clearDomHandlers(backupsWrap);
     backupsWrap.replaceChildren(makeEmpty(ctx, '尚未加载备份列表', '点击「刷新备份列表」扫描最近自动留底的历史版本。'));
+    autoStateBadge.textContent = '默认关闭';
+    autoStateBadge.className = 'jz-badge jz-rpg-badge-off';
+    autoCountBadge.textContent = '0 份快照';
+    autoMetaStrip.hidden = true;
+    autoMetaStrip.replaceChildren();
+    renderAutoDiffSelectBar();
+    clearAutoDiffResult();
+    clearDomHandlers(autoSnapsWrap);
+    autoSnapsWrap.replaceChildren(makeEmpty(ctx, '暂无自动备份快照', '点击「立即快照」或开启自动备份开关后，此处将显示历史快照列表。'));
+    if (autoToggleCard) autoToggleCard.setChecked(false);
+    renderVxDoctorReport(null);
     if (!viewDisposed && !hostApi.isDisposed()) render();
   }
 
@@ -2587,6 +4073,11 @@ export function createAdvancedView(hostApi) {
     varGen++;
     soundGen++;
     backupGen++;
+    autoGen++;
+    autoDiffGen++;
+    doctorGen++;
+    selectedDiffSnapId = '';
+    lastAutoStatusData = null;
     lastLocalJct = null;
     swQuery.onkeydown = null;
     swOnlyOn.onchange = null;
@@ -2603,9 +4094,25 @@ export function createAdvancedView(hostApi) {
     btnRefreshSounds.onclick = null;
     if (btnMuteHarsh) btnMuteHarsh.onclick = null;
     btnRefreshBackups.onclick = null;
+    btnAutoRefresh.onclick = null;
+    if (btnAutoRunNow) btnAutoRunNow.onclick = null;
+    if (btnAutoSaveCfg) btnAutoSaveCfg.onclick = null;
+    if (autoToggleCard?.button) autoToggleCard.button.onclick = null;
+    if (autoIntervalIn) autoIntervalIn.onchange = null;
+    if (autoMaxSnapsIn) autoMaxSnapsIn.onchange = null;
+    if (autoMaxMbIn) autoMaxMbIn.onchange = null;
+    if (autoIncludeAutoChk) autoIncludeAutoChk.onchange = null;
+    if (autoIncludeSysChk) autoIncludeSysChk.onchange = null;
+    btnRunDoctor.onclick = null;
+    doctorIncludeLiveChk.onchange = null;
     btnGenJct.onclick = null;
     btnDownloadJct.onclick = null;
     btnCopyJct.onclick = null;
+    clearDomHandlers(autoDiffSelectBar);
+    clearDomHandlers(autoDiffWrap);
+    clearDomHandlers(autoSnapsWrap);
+    clearDomHandlers(backupsWrap);
+    clearDomHandlers(doctorWrap);
     clearSegmentedHandlers(vxSubSeg);
     clearSegmentedHandlers(mvSubSeg);
     root.replaceChildren();

@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime
+import hashlib
 import hmac
 import json
 import logging
@@ -25,6 +26,7 @@ import secrets
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any
@@ -61,8 +63,20 @@ _MVMZ_INSPECT_SECTIONS = frozenset(
 )
 _MVMZ_CATALOG_KINDS = frozenset({"items", "weapons", "armors"})
 _SOUND_UPDATE_KEYS = frozenset({"index", "name", "mute", "volume", "pitch"})
+_AUTO_BACKUP_POLICY_KEYS = frozenset(
+    {
+        "enabled",
+        "interval_sec",
+        "max_snapshots",
+        "max_total_mb",
+        "include_autosave",
+        "include_system_save",
+    }
+)
+_AUTO_BACKUP_SCHEMA_VERSION = 1
 
 _DIGITS_RE = re.compile(r"^[0-9]+$")
+_GOAL_COORD_RE = re.compile(r"^[0-9]{1,9},[0-9]{1,9}$")
 
 
 def _is_plugin_disabled(workbench: Any | None = None) -> bool:
@@ -158,6 +172,46 @@ def _parse_int_query(
     val = int(raw)
     if not (low <= val <= high):
         raise HttpJsonError(400, f"invalid_{key}")
+    return val
+
+
+def _parse_required_int_query(
+    query: dict[str, list[str]],
+    key: str,
+    *,
+    error_code: str,
+    low: int,
+    high: int,
+) -> int:
+    raw = _single_query_value(query, key, error_code)
+    if raw is None or raw.strip() == "":
+        raise HttpJsonError(400, error_code)
+    cleaned = raw.strip()
+    if len(cleaned) > 12 or not _DIGITS_RE.fullmatch(cleaned):
+        raise HttpJsonError(400, error_code)
+    val = int(cleaned)
+    if not (low <= val <= high):
+        raise HttpJsonError(400, error_code)
+    return val
+
+
+def _parse_optional_int_query(
+    query: dict[str, list[str]],
+    key: str,
+    *,
+    error_code: str,
+    low: int,
+    high: int,
+) -> int | None:
+    raw = _single_query_value(query, key, error_code)
+    if raw is None or raw == "":
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 12 or not _DIGITS_RE.fullmatch(cleaned):
+        raise HttpJsonError(400, error_code)
+    val = int(cleaned)
+    if not (low <= val <= high):
+        raise HttpJsonError(400, error_code)
     return val
 
 
@@ -339,7 +393,7 @@ def _normalize_user_game_dir(raw_dir: str) -> Path:
     return target_dir
 
 
-def _resolve_library_path(engine: Any) -> Path | None:
+def _resolve_engine_home(engine: Any) -> Path | None:
     home = getattr(engine, "home", None)
     if home is None:
         kernel = getattr(engine, "kernel", None)
@@ -347,9 +401,228 @@ def _resolve_library_path(engine: Any) -> Path | None:
     if home is None:
         return None
     try:
-        return Path(home) / "rpg_library.json"
+        return Path(home)
     except (TypeError, ValueError):
         return None
+
+
+def _resolve_library_path(engine: Any) -> Path | None:
+    home = _resolve_engine_home(engine)
+    if home is None:
+        return None
+    return home / "rpg_library.json"
+
+
+def _resolve_auto_backup_config_path(engine: Any) -> Path | None:
+    home = _resolve_engine_home(engine)
+    if home is None:
+        return None
+    return home / "rpg_auto_backup.json"
+
+
+def _is_link_or_junction_path(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            return bool(is_junction())
+        except OSError:
+            return True
+    return False
+
+
+def _resolve_auto_backup_game_dir(raw_dir: Any) -> Path:
+    """严格解析自动备份目标游戏目录（去引号、禁 UNC/设备路径、禁 symlink/junction，支持文件/子目录回退）。"""
+    cleaned = _strip_user_path_quotes(raw_dir, "invalid_game_dir")
+    if _is_unc_or_device_path(cleaned):
+        raise HttpJsonError(400, "invalid_game_dir")
+    try:
+        expanded = Path(cleaned).expanduser()
+        if _is_unc_or_device_path(str(expanded)):
+            raise HttpJsonError(400, "invalid_game_dir")
+        if not os.path.lexists(expanded):
+            raise HttpJsonError(404, "game_dir_not_found")
+        if _is_link_or_junction_path(expanded):
+            raise HttpJsonError(400, "symlink_not_allowed")
+        candidate = expanded.resolve(strict=True)
+        if _is_unc_or_device_path(str(candidate)):
+            raise HttpJsonError(400, "invalid_game_dir")
+        is_file = candidate.is_file()
+        is_dir = candidate.is_dir() if not is_file else False
+    except HttpJsonError:
+        raise
+    except (OSError, ValueError):
+        raise HttpJsonError(400, "invalid_game_dir") from None
+
+    if is_file:
+        target_dir = _resolve_file_to_game_dir(candidate)
+    elif is_dir:
+        target_dir = _resolve_dir_to_game_dir(candidate)
+    else:
+        raise HttpJsonError(404, "game_dir_not_found")
+
+    try:
+        if _is_link_or_junction_path(target_dir):
+            raise HttpJsonError(400, "symlink_not_allowed")
+        resolved = target_dir.resolve(strict=True)
+        if _is_unc_or_device_path(str(resolved)) or not resolved.is_dir():
+            raise HttpJsonError(400, "invalid_game_dir")
+    except HttpJsonError:
+        raise
+    except OSError:
+        raise HttpJsonError(400, "invalid_game_dir") from None
+    return resolved
+
+
+def _sanitize_auto_backup_policy_dict(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    if raw.keys() - _AUTO_BACKUP_POLICY_KEYS:
+        return None
+    enabled = raw.get("enabled", False)
+    interval_sec = raw.get("interval_sec", 5.0)
+    max_snapshots = raw.get("max_snapshots", 20)
+    max_total_mb = raw.get("max_total_mb", 128)
+    include_autosave = raw.get("include_autosave", True)
+    include_system_save = raw.get("include_system_save", False)
+    if type(enabled) is not bool:
+        return None
+    if type(interval_sec) not in (int, float) or not math.isfinite(interval_sec):
+        return None
+    if not (1.0 <= float(interval_sec) <= 300.0):
+        return None
+    if type(max_snapshots) is not int or not (1 <= max_snapshots <= 200):
+        return None
+    if type(max_total_mb) is not int or not (8 <= max_total_mb <= 2048):
+        return None
+    if type(include_autosave) is not bool:
+        return None
+    if type(include_system_save) is not bool:
+        return None
+    return {
+        "enabled": enabled,
+        "interval_sec": float(interval_sec),
+        "max_snapshots": max_snapshots,
+        "max_total_mb": max_total_mb,
+        "include_autosave": include_autosave,
+        "include_system_save": include_system_save,
+    }
+
+
+def _load_auto_backup_config_file(
+    config_path: Path | None, *, initial: bool = True
+) -> dict[str, dict[str, Any]] | None:
+    """加载 `<home>/rpg_auto_backup.json`；返回 None 表示原配置不可读/损坏，禁止覆盖。"""
+    if config_path is None:
+        return {}
+    try:
+        info = config_path.lstat()
+    except FileNotFoundError:
+        return {} if initial else None
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_games = data.get("games")
+    if not isinstance(raw_games, dict):
+        return None
+    cleaned: dict[str, dict[str, Any]] = {}
+    for _, entry in raw_games.items():
+        if not isinstance(entry, dict):
+            return None
+        gdir = entry.get("game_dir")
+        if (
+            not isinstance(gdir, str)
+            or not gdir.strip()
+            or "\x00" in gdir
+            or _is_unc_or_device_path(gdir.strip())
+        ):
+            return None
+        policy = _sanitize_auto_backup_policy_dict(entry.get("policy"))
+        if policy is None:
+            return None
+        broot = entry.get("backup_root")
+        if broot is not None and (
+            not isinstance(broot, str)
+            or not broot.strip()
+            or "\x00" in broot
+            or _is_unc_or_device_path(broot.strip())
+        ):
+            return None
+        updated_at = entry.get("updated_at")
+        if not isinstance(updated_at, str):
+            updated_at = ""
+        key = _norm_dir_key(gdir)
+        cleaned[key] = {
+            "game_dir": gdir,
+            "backup_root": broot,
+            "policy": policy,
+            "updated_at": updated_at,
+        }
+    return cleaned
+
+
+def _save_auto_backup_config_file(
+    config_path: Path | None, entries: dict[str, dict[str, Any]]
+) -> bool:
+    if config_path is None:
+        return False
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    games_payload = {
+        rec["game_dir"]: {
+            "game_dir": rec["game_dir"],
+            "backup_root": rec.get("backup_root"),
+            "policy": rec["policy"],
+            "updated_at": rec.get("updated_at") or "",
+        }
+        for rec in entries.values()
+    }
+    payload = json.dumps(
+        {
+            "schema_version": _AUTO_BACKUP_SCHEMA_VERSION,
+            "games": games_payload,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    tmp_path = config_path.with_name(
+        f".{config_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, config_path)
+    except Exception:
+        if os.path.lexists(tmp_path):
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    return True
+
+
+def _stop_watcher(watcher: Any) -> bool:
+    stopper = getattr(watcher, "stop", None)
+    if callable(stopper):
+        try:
+            stopper()
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to stop RPG auto-backup watcher")
+            return False
+    return True
 
 
 def _sanitize_library_record(raw: Any) -> dict[str, Any] | None:
@@ -687,6 +960,9 @@ def register_rpg_plugin(
     *,
     cdp_eval_factory: Callable[[str], Any] | None = None,
     process_launcher: Callable[[list[str], Path], Any] | None = None,
+    vxace_live_probe_factory: Callable[..., Any] | None = None,
+    vxace_process_finder: Callable[[], list[dict[str, Any]]] | None = None,
+    vxace_doctor_runner: Callable[..., dict[str, Any]] | None = None,
 ) -> bool:
     """向 ``JizaiWebWorkbench`` 注册 ``rpg_studio`` 全套 ``/api/rpg/*`` 路由与停机钩子。
 
@@ -706,12 +982,79 @@ def register_rpg_plugin(
     lock = threading.RLock()
     library_path = _resolve_library_path(engine)
     library_items = _load_library_file(library_path)
+    auto_backup_config_path = _resolve_auto_backup_config_path(engine)
+    auto_backup_entries = _load_auto_backup_config_file(auto_backup_config_path)
+    auto_backup_mem_base: Path | None = None
+    backup_watcher: Any | None = None
 
     def library_ready_locked() -> bool:
         nonlocal library_items
         if library_items is None:
             library_items = _load_library_file(library_path, initial=False)
         return library_items is not None
+
+    def auto_backup_ready_locked() -> bool:
+        nonlocal auto_backup_entries
+        if auto_backup_entries is None:
+            auto_backup_entries = _load_auto_backup_config_file(
+                auto_backup_config_path, initial=False
+            )
+        return auto_backup_entries is not None
+
+    def compute_backup_root_locked(resolved_game_dir: Path) -> Path:
+        nonlocal auto_backup_mem_base
+        game_hash = hashlib.sha256(
+            _norm_dir_key(resolved_game_dir).encode("utf-8")
+        ).hexdigest()[:16]
+        home = _resolve_engine_home(engine)
+        if home is not None:
+            return (home / "rpg_auto_backups" / game_hash).resolve(strict=False)
+        if auto_backup_mem_base is None:
+            auto_backup_mem_base = (
+                Path(tempfile.gettempdir())
+                / f"jizai_rpg_mem_backups_{os.getpid()}_{id(lock)}"
+            )
+        return (auto_backup_mem_base / game_hash).resolve(strict=False)
+
+    def get_backup_watcher_locked() -> Any:
+        nonlocal backup_watcher
+        if backup_watcher is None:
+            from .save_backup import SaveBackupWatcher
+
+            backup_watcher = SaveBackupWatcher()
+        return backup_watcher
+
+    def raise_for_save_backup_error(exc: Exception) -> None:
+        code = getattr(exc, "code", None)
+        if not isinstance(code, str) or not code:
+            code = "save_backup_error"
+        if code in ("game_dir_not_found", "snapshot_not_found"):
+            raise HttpJsonError(404, code) from None
+        if code == "watcher_stopped":
+            raise HttpJsonError(503, "rpg_studio_stopped") from None
+        if code in ("unsafe_path", "invalid_path"):
+            raise HttpJsonError(400, "invalid_game_dir") from None
+        raise HttpJsonError(400, code) from None
+
+    # 若持久化配置中已有 enabled=True 的游戏，按需恢复后台守护（默认无配置时不导入 save_backup）
+    if auto_backup_entries:
+        enabled_boot_entries = [
+            rec for rec in auto_backup_entries.values() if rec["policy"].get("enabled") is True
+        ]
+        if enabled_boot_entries:
+            from .save_backup import SaveBackupError
+
+            boot_watcher = get_backup_watcher_locked()
+            for rec in enabled_boot_entries:
+                try:
+                    resolved_dir = _resolve_auto_backup_game_dir(rec["game_dir"])
+                    broot = compute_backup_root_locked(resolved_dir)
+                    boot_watcher.configure_game(resolved_dir, broot, rec["policy"])
+                except (HttpJsonError, SaveBackupError, OSError):
+                    logging.getLogger(__name__).warning(
+                        "Skipped restoring RPG auto-backup watcher entry for %s",
+                        rec.get("game_dir"),
+                    )
 
     closed = False
     arm: dict[str, Any] | None = None
@@ -742,7 +1085,7 @@ def register_rpg_plugin(
             return False, None, 0
         return True, arm["scope"], max(1, int(math.ceil(remaining)))
 
-    def require_armed_locked(request: Any, required_scope: str) -> None:
+    def require_arm_token_valid_locked(request: Any) -> str:
         nonlocal arm
         headers = request.headers.get_all("X-Jizai-Arm", [])
         token = headers[0] if len(headers) == 1 else ""
@@ -751,7 +1094,11 @@ def register_rpg_plugin(
         if time.monotonic() >= arm["expires"]:
             arm = None
             raise HttpJsonError(403, "arm_expired")
-        if arm["scope"] not in ("all", required_scope):
+        return str(arm["scope"])
+
+    def require_armed_locked(request: Any, required_scope: str) -> None:
+        scope = require_arm_token_valid_locked(request)
+        if scope not in ("all", required_scope):
             raise HttpJsonError(403, "arm_scope_mismatch")
 
     def require_vxace_locked(body: dict[str, Any] | None = None) -> VxAceWorkspace:
@@ -982,6 +1329,8 @@ def register_rpg_plugin(
     def stop() -> None:
         nonlocal closed, arm, vxace_ws, vxace_db_cache
         nonlocal mvmz_session, mvmz_adapter, mvmz_ws_url, mvmz_detect
+        nonlocal backup_watcher
+        watcher_ref: Any | None = None
         with lock:
             closed = True
             arm = None
@@ -992,6 +1341,11 @@ def register_rpg_plugin(
             mvmz_detect = None
             if mvmz_session is not None and _close_session(mvmz_session):
                 mvmz_session = None
+            watcher_ref = backup_watcher
+        if watcher_ref is not None and _stop_watcher(watcher_ref):
+            with lock:
+                if backup_watcher is watcher_ref:
+                    backup_watcher = None
 
     # ------------------------------------------------------------------
     # 路由处理器
@@ -1548,6 +1902,346 @@ def register_rpg_plugin(
             )
             return _redact(result)
 
+    def handle_vxace_live(request: Any) -> dict[str, Any]:
+        with lock:
+            require_open()
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+
+        raw_pid = _single_query_value(query, "pid", "invalid_pid")
+        target_pid: int | None = None
+        if raw_pid is not None and raw_pid != "":
+            cleaned_pid = raw_pid.strip()
+            if len(cleaned_pid) > 10 or not _DIGITS_RE.fullmatch(cleaned_pid):
+                raise HttpJsonError(400, "invalid_pid")
+            parsed_pid = int(cleaned_pid)
+            if not (1 <= parsed_pid <= 0xFFFFFFFF):
+                raise HttpJsonError(400, "invalid_pid")
+            target_pid = parsed_pid
+
+        include_route = _parse_bool_query(query, "include_route", default=False)
+
+        raw_goal = _single_query_value(query, "goal", "invalid_goal")
+        goal_tuple: tuple[int, int] | None = None
+        if raw_goal is not None and raw_goal != "":
+            if not _GOAL_COORD_RE.fullmatch(raw_goal):
+                raise HttpJsonError(400, "invalid_goal")
+            gx_s, gy_s = raw_goal.split(",", 1)
+            goal_tuple = (int(gx_s), int(gy_s))
+
+        with lock:
+            require_open()
+            ws = vxace_ws
+        if ws is None:
+            raise HttpJsonError(400, "vxace_not_open")
+        game_dir = ws.game_dir
+
+        # 按需懒导入 vxace_live，保持零强制 jizaihou 依赖与禁用插件不导入语义
+        from .vxace_live import VxAceLiveError, VxAceLiveProbe, find_vxace_processes
+
+        if target_pid is None:
+            finder = vxace_process_finder if vxace_process_finder is not None else find_vxace_processes
+            try:
+                procs = finder()
+            except HttpJsonError:
+                raise
+            except (
+                VxAceLiveError,
+                ModuleNotFoundError,
+                ImportError,
+                PermissionError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+            ):
+                raise HttpJsonError(503, "vxace_live_unavailable") from None
+            if not isinstance(procs, list):
+                raise HttpJsonError(503, "vxace_live_unavailable")
+            if len(procs) == 0:
+                raise HttpJsonError(404, "vxace_process_not_found")
+            if len(procs) > 1:
+                raise HttpJsonError(409, "multiple_vxace_processes")
+            first = procs[0]
+            cand_pid = first.get("pid") if isinstance(first, dict) else None
+            if type(cand_pid) is not int or not (1 <= cand_pid <= 0xFFFFFFFF):
+                raise HttpJsonError(503, "vxace_live_unavailable")
+            target_pid = cand_pid
+
+        probe_factory = vxace_live_probe_factory if vxace_live_probe_factory is not None else VxAceLiveProbe
+        try:
+            with probe_factory(target_pid, game_dir=game_dir) as probe:
+                overview = probe.get_overview(
+                    include_route=include_route,
+                    goal=goal_tuple,
+                )
+        except HttpJsonError:
+            raise
+        except (
+            VxAceLiveError,
+            VxAceError,
+            MarshalError,
+            ModuleNotFoundError,
+            ImportError,
+            PermissionError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+        ):
+            raise HttpJsonError(503, "vxace_live_unavailable") from None
+
+        if not isinstance(overview, dict):
+            raise HttpJsonError(503, "vxace_live_unavailable")
+        return _redact(overview)
+
+    def _resolve_readonly_vxace_dir_locked(raw_game_dir: str | None) -> tuple[Path, bool]:
+        """解析只读 VX Ace 目录：严格拦截 UNC/设备路径与非法软链，兼容 MTool 只读联接包装。"""
+        if raw_game_dir is None or raw_game_dir.strip() == "":
+            if vxace_ws is not None:
+                return vxace_ws.game_dir, False
+            raise HttpJsonError(400, "game_dir_required")
+
+        cleaned = _strip_user_path_quotes(raw_game_dir, "invalid_game_dir")
+        if _is_unc_or_device_path(cleaned):
+            raise HttpJsonError(400, "invalid_game_dir")
+        try:
+            expanded = Path(cleaned).expanduser()
+        except (OSError, RuntimeError, ValueError):
+            raise HttpJsonError(400, "invalid_game_dir") from None
+        if _is_unc_or_device_path(str(expanded)):
+            raise HttpJsonError(400, "invalid_game_dir")
+        try:
+            exists_link = os.path.lexists(expanded)
+        except OSError:
+            raise HttpJsonError(400, "invalid_game_dir") from None
+        if not exists_link:
+            raise HttpJsonError(404, "game_dir_not_found")
+
+        # 懒导入 vxace_live.resolve_readonly_game_dir，确保禁用插件时零导入
+        from .vxace_live import resolve_readonly_game_dir
+
+        ro_info = resolve_readonly_game_dir(expanded)
+        if ro_info is not None:
+            resolved_ro = Path(ro_info["resolved_game_dir"])
+            if _is_unc_or_device_path(str(resolved_ro)):
+                raise HttpJsonError(400, "invalid_game_dir")
+            return resolved_ro, bool(ro_info["via_symlink_wrapper"])
+
+        if _is_link_or_junction_path(expanded):
+            raise HttpJsonError(400, "symlink_not_allowed")
+
+        try:
+            candidate = expanded.resolve(strict=True)
+            if _is_unc_or_device_path(str(candidate)):
+                raise HttpJsonError(400, "invalid_game_dir")
+            is_file = candidate.is_file()
+            is_dir = candidate.is_dir() if not is_file else False
+        except HttpJsonError:
+            raise
+        except (OSError, ValueError):
+            raise HttpJsonError(400, "invalid_game_dir") from None
+
+        if is_file:
+            target_dir = _resolve_file_to_game_dir(candidate)
+        elif is_dir:
+            target_dir = _resolve_dir_to_game_dir(candidate)
+        else:
+            raise HttpJsonError(404, "game_dir_not_found")
+
+        try:
+            if _is_link_or_junction_path(target_dir):
+                raise HttpJsonError(400, "symlink_not_allowed")
+            resolved = target_dir.resolve(strict=True)
+            if _is_unc_or_device_path(str(resolved)) or not resolved.is_dir():
+                raise HttpJsonError(400, "invalid_game_dir")
+        except HttpJsonError:
+            raise
+        except OSError:
+            raise HttpJsonError(400, "invalid_game_dir") from None
+        return resolved, False
+
+    def handle_vxace_map_routes(request: Any) -> dict[str, Any]:
+        with lock:
+            require_open()
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+
+        raw_game_dir = _single_query_value(query, "game_dir", "invalid_game_dir")
+        map_id = _parse_required_int_query(query, "map_id", error_code="invalid_map_id", low=1, high=9999)
+        x = _parse_required_int_query(query, "x", error_code="invalid_coord", low=0, high=9999)
+        y = _parse_required_int_query(query, "y", error_code="invalid_coord", low=0, high=9999)
+        to_x = _parse_optional_int_query(query, "to_x", error_code="invalid_goal", low=0, high=9999)
+        to_y = _parse_optional_int_query(query, "to_y", error_code="invalid_goal", low=0, high=9999)
+        to_event_id = _parse_optional_int_query(
+            query, "to_event_id", error_code="invalid_goal", low=1, high=999_999
+        )
+        max_routes = _parse_int_query(query, "max_routes", default=16, low=0, high=64)
+
+        if (to_x is None) != (to_y is None):
+            raise HttpJsonError(400, "invalid_goal")
+        if to_event_id is not None and to_x is not None:
+            raise HttpJsonError(400, "invalid_goal")
+
+        with lock:
+            require_open()
+            target_dir, via_wrapper = _resolve_readonly_vxace_dir_locked(raw_game_dir)
+
+        # 按需懒导入 vxace_map，保持禁用插件零导入
+        from .vxace_map import analyze_map_routes, load_vxace_map
+
+        goal: tuple[int, int] | None = (to_x, to_y) if (to_x is not None and to_y is not None) else None
+        target_event_info: dict[str, Any] | None = None
+        try:
+            if to_event_id is not None:
+                map_data = load_vxace_map(target_dir, map_id)
+                matched_ev = next((ev for ev in map_data.events if ev.id == to_event_id), None)
+                if matched_ev is None:
+                    raise HttpJsonError(404, "event_not_found")
+                goal = (matched_ev.x, matched_ev.y)
+                target_event_info = {
+                    "event_id": matched_ev.id,
+                    "name": matched_ev.name,
+                    "x": matched_ev.x,
+                    "y": matched_ev.y,
+                }
+            result = analyze_map_routes(
+                target_dir,
+                map_id,
+                (x, y),
+                goal=goal,
+                max_transfer_routes=max_routes,
+            )
+        except HttpJsonError:
+            raise
+        except FileNotFoundError:
+            raise HttpJsonError(404, "data_file_not_found") from None
+        except (VxAceError, MarshalError):
+            raise HttpJsonError(400, "vxace_parse_error") from None
+        except ValueError as exc:
+            if "symlink" in str(exc).lower() or "junction" in str(exc).lower():
+                raise HttpJsonError(400, "symlink_not_allowed") from None
+            raise HttpJsonError(400, "invalid_query_params") from None
+
+        payload: dict[str, Any] = {
+            "ok": True,
+            "game_dir": str(target_dir),
+            "via_symlink_wrapper": via_wrapper,
+            **result,
+        }
+        if target_event_info is not None:
+            payload["target_event"] = target_event_info
+        return _redact(payload)
+
+    def handle_vxace_scout(request: Any) -> dict[str, Any]:
+        with lock:
+            require_open()
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+
+        raw_game_dir = _single_query_value(query, "game_dir", "invalid_game_dir")
+        map_id = _parse_required_int_query(query, "map_id", error_code="invalid_map_id", low=1, high=9999)
+        depth = _parse_int_query(query, "depth", default=1, low=0, high=3)
+        max_maps = _parse_int_query(query, "max_maps", default=12, low=1, high=24)
+        raw_q = _single_query_value(query, "query", "invalid_query")
+        query_text: str | None = None
+        if raw_q is not None and raw_q != "":
+            query_text = _require_text(raw_q, "invalid_query", allow_empty=True, max_len=256).strip() or None
+
+        raw_save = _single_query_value(query, "save_name", "invalid_save_name")
+        save_name: str | None = None
+        if raw_save is not None and raw_save != "":
+            save_name = _require_text(raw_save, "invalid_save_name", max_len=256).strip()
+
+        x = _parse_optional_int_query(query, "x", error_code="invalid_coord", low=0, high=9999)
+        y = _parse_optional_int_query(query, "y", error_code="invalid_coord", low=0, high=9999)
+        if (x is None) != (y is None):
+            raise HttpJsonError(400, "invalid_coord")
+        start_pt: tuple[int, int] | None = (x, y) if (x is not None and y is not None) else None
+
+        with lock:
+            require_open()
+            target_dir, via_wrapper = _resolve_readonly_vxace_dir_locked(raw_game_dir)
+
+        # 按需懒导入 vxace_scout，默认绝不读取 CommonEvents.rvdata2（防大图卡死）
+        from .vxace_scout import scout_vxace_maps
+
+        try:
+            result = scout_vxace_maps(
+                target_dir,
+                map_id,
+                start=start_pt,
+                depth=depth,
+                max_maps=max_maps,
+                queries=query_text,
+                save=save_name,
+                common_event_ids=None,
+            )
+        except FileNotFoundError as exc:
+            if save_name is not None and "save file" in str(exc).lower():
+                raise HttpJsonError(404, "save_not_found") from None
+            raise HttpJsonError(404, "data_file_not_found") from None
+        except (VxAceError, MarshalError):
+            raise HttpJsonError(400, "vxace_parse_error") from None
+        except ValueError as exc:
+            msg_low = str(exc).lower()
+            if "symlink" in msg_low or "junction" in msg_low:
+                raise HttpJsonError(400, "symlink_not_allowed") from None
+            if save_name is not None and ("filename" in msg_low or "save" in msg_low):
+                raise HttpJsonError(400, "invalid_save_name") from None
+            raise HttpJsonError(400, "invalid_query_params") from None
+
+        return _redact(
+            {
+                "ok": True,
+                "via_symlink_wrapper": via_wrapper,
+                **result,
+            }
+        )
+
+    def handle_vxace_doctor(request: Any) -> dict[str, Any]:
+        with lock:
+            require_open()
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+
+        raw_game_dir = _single_query_value(query, "game_dir", "invalid_game_dir")
+        raw_save = _single_query_value(query, "save_name", "invalid_save_name")
+        save_name: str | None = None
+        if raw_save is not None and raw_save != "":
+            save_name = _require_text(raw_save, "invalid_save_name", max_len=256).strip()
+        include_live = _parse_bool_query(query, "include_live", default=True)
+
+        with lock:
+            require_open()
+            target_dir, via_wrapper = _resolve_readonly_vxace_dir_locked(raw_game_dir)
+
+        # 按需懒导入 vxace_doctor，保持禁用插件零导入
+        from .vxace_doctor import VxAceDoctorError, run_vxace_doctor
+
+        runner = vxace_doctor_runner if vxace_doctor_runner is not None else run_vxace_doctor
+        try:
+            report = runner(
+                target_dir,
+                save_name=save_name,
+                include_live=include_live,
+            )
+        except HttpJsonError:
+            raise
+        except VxAceDoctorError as exc:
+            code = exc.code if isinstance(exc.code, str) and exc.code else "vxace_doctor_error"
+            if code == "file_not_found":
+                raise HttpJsonError(404, "file_not_found") from None
+            if code == "process_probe_error":
+                raise HttpJsonError(503, "process_probe_error") from None
+            if code in ("unsafe_path", "invalid_path"):
+                raise HttpJsonError(400, "invalid_game_dir") from None
+            raise HttpJsonError(400, code) from None
+        except (VxAceError, MarshalError):
+            raise HttpJsonError(400, "vxace_parse_error") from None
+
+        if not isinstance(report, dict):
+            raise HttpJsonError(503, "vxace_doctor_error")
+        if via_wrapper and not report.get("via_symlink_wrapper"):
+            report = {**report, "via_symlink_wrapper": True}
+        return _redact(report)
+
     def handle_library(_request: Any) -> dict[str, Any]:
         with lock:
             require_open()
@@ -1962,6 +2656,7 @@ def register_rpg_plugin(
                         "dry_run": True,
                         "launched": False,
                         "pid": None,
+                        "auto_backup_watching": False,
                     },
                 )
                 return _redact(
@@ -1976,6 +2671,7 @@ def register_rpg_plugin(
                         "engine": engine_kind,
                         "args": args,
                         "launch_warnings": detected["launch_warnings"],
+                        "auto_backup_watching": False,
                     }
                 )
 
@@ -1987,6 +2683,8 @@ def register_rpg_plugin(
                     pid = _spawn_detached_process(args, target_dir)
             except Exception:
                 raise HttpJsonError(503, "launch_failed") from None
+
+            auto_backup_watching = ensure_auto_backup_watching_for_launch_locked(target_dir)
 
             record = upsert_library_locked(
                 game_dir=str(target_dir),
@@ -2007,6 +2705,7 @@ def register_rpg_plugin(
                     "dry_run": False,
                     "launched": True,
                     "pid": pid,
+                    "auto_backup_watching": auto_backup_watching,
                 },
             )
             return _redact(
@@ -2023,6 +2722,7 @@ def register_rpg_plugin(
                     "engine": engine_kind,
                     "args": args,
                     "launch_warnings": detected["launch_warnings"],
+                    "auto_backup_watching": auto_backup_watching,
                 }
             )
 
@@ -2038,6 +2738,507 @@ def register_rpg_plugin(
         except MvMzError:
             raise HttpJsonError(400, "invalid_jct_params") from None
         return _redact(bundle)
+
+    # ------------------------------------------------------------------
+    # 存档自动备份路由处理器（VX Ace / MV / MZ 通用，外部隔离目录）
+    # ------------------------------------------------------------------
+
+    def ensure_auto_backup_watching_for_launch_locked(target_dir: Path) -> bool:
+        """启动游戏后按需联动守护：仅当 rpg_auto_backup.json 中已启用 enabled=True 时激活 watcher（否则 0 写盘 0 线程）。"""
+        nonlocal auto_backup_entries
+        if auto_backup_config_path is not None:
+            try:
+                if os.path.lexists(auto_backup_config_path):
+                    reloaded = _load_auto_backup_config_file(auto_backup_config_path, initial=False)
+                    if reloaded is not None:
+                        auto_backup_entries = reloaded
+            except OSError:
+                pass
+
+        entries_map = auto_backup_entries if auto_backup_entries is not None else {}
+        entry = entries_map.get(_norm_dir_key(target_dir))
+        if entry is None or entry["policy"].get("enabled") is not True:
+            return False
+
+        from .save_backup import SaveBackupError
+
+        try:
+            safe_dir = _resolve_auto_backup_game_dir(str(target_dir))
+            broot = compute_backup_root_locked(safe_dir)
+            watcher = get_backup_watcher_locked()
+            status_after = watcher.configure_game(safe_dir, broot, entry["policy"])
+            return bool(status_after.get("watcher_running"))
+        except (HttpJsonError, SaveBackupError, OSError):
+            logging.getLogger(__name__).warning(
+                "Failed to auto-activate save backup watcher on game launch for %s",
+                target_dir,
+            )
+            return False
+
+    def _build_auto_backup_summary_locked(
+        target_dir: Path | None,
+        *,
+        limit: int = 30,
+        save_name: str | None = None,
+    ) -> dict[str, Any]:
+        from .save_backup import SaveAutoBackupStore, SaveBackupError, SaveBackupPolicy
+
+        config_ok = auto_backup_ready_locked()
+        entries_map = auto_backup_entries if config_ok and auto_backup_entries is not None else {}
+
+        watcher_running = False
+        watcher_games: dict[str, dict[str, Any]] = {}
+        if backup_watcher is not None:
+            w_status = backup_watcher.get_status()
+            watcher_running = bool(w_status.get("running", False))
+            watcher_games = dict(w_status.get("games") or {})
+
+        games_summary: dict[str, dict[str, Any]] = {}
+        for rec in entries_map.values():
+            gdir_str = rec["game_dir"]
+            if gdir_str in watcher_games:
+                games_summary[gdir_str] = watcher_games[gdir_str]
+            else:
+                games_summary[gdir_str] = {
+                    "game_dir": gdir_str,
+                    "backup_root": rec.get("backup_root"),
+                    "policy": dict(rec["policy"]),
+                    "enabled": bool(rec["policy"].get("enabled", False)),
+                    "watcher_running": False,
+                }
+        for gdir_str, winfo in watcher_games.items():
+            if gdir_str not in games_summary:
+                games_summary[gdir_str] = winfo
+
+        enabled_count = sum(1 for item in games_summary.values() if item.get("enabled"))
+        base_payload: dict[str, Any] = {
+            "config_load_failed": not config_ok,
+            "watcher_running": watcher_running,
+            "configured_game_count": len(games_summary),
+            "enabled_game_count": enabled_count,
+            "games": games_summary,
+        }
+
+        if target_dir is None:
+            default_policy = SaveBackupPolicy().to_dict()
+            return {
+                **base_payload,
+                "game_dir": None,
+                "backup_root": None,
+                "configured": False,
+                "engine": None,
+                "supported": False,
+                "save_dir": None,
+                "save_dir_exists": False,
+                "save_in_root": False,
+                "save_count": 0,
+                "policy": default_policy,
+                "enabled": False,
+                "snapshot_count": 0,
+                "total_bytes": 0,
+                "latest_snapshot": None,
+                "snapshots": [],
+                "items": [],
+                "last_scan_at": None,
+                "last_backup_at": None,
+                "last_error": None,
+                "scan_runs": 0,
+            }
+
+        key = _norm_dir_key(target_dir)
+        entry = entries_map.get(key)
+        policy_obj = SaveBackupPolicy.from_dict(entry["policy"]) if entry is not None else SaveBackupPolicy()
+        backup_root = compute_backup_root_locked(target_dir)
+
+        store: SaveAutoBackupStore | None = None
+        if backup_watcher is not None:
+            try:
+                store = backup_watcher.get_store(target_dir)
+            except SaveBackupError:
+                store = None
+        if store is None:
+            store = SaveAutoBackupStore(target_dir, backup_root, policy=policy_obj)
+
+        st = store.status()
+        snaps = store.list_snapshots(limit=limit, save_name=save_name)
+        return {
+            **base_payload,
+            **st,
+            "configured": entry is not None,
+            "watcher_running": watcher_running,
+            "snapshots": snaps,
+            "items": snaps,
+        }
+
+    def handle_backup_auto_status(request: Any) -> dict[str, Any]:
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+        raw_game_dir = _single_query_value(query, "game_dir", "invalid_game_dir")
+        limit = _parse_int_query(query, "limit", default=30, low=0, high=200)
+        raw_save_name = _single_query_value(query, "save_name", "invalid_save_name")
+        save_name: str | None = None
+        if raw_save_name is not None and raw_save_name != "":
+            save_name = _require_text(raw_save_name, "invalid_save_name", max_len=256)
+
+        with lock:
+            require_open()
+            target_dir: Path | None = None
+            if raw_game_dir is not None and raw_game_dir.strip() != "":
+                target_dir = _resolve_auto_backup_game_dir(raw_game_dir)
+            elif vxace_ws is not None:
+                target_dir = vxace_ws.game_dir
+
+            from .save_backup import SaveBackupError
+
+            try:
+                result = _build_auto_backup_summary_locked(
+                    target_dir, limit=limit, save_name=save_name
+                )
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+        return _redact(result)
+
+    def handle_backup_auto_config(request: Any) -> dict[str, Any]:
+        nonlocal auto_backup_entries
+        require_admin(request)
+        body = read_json_body(request, max_bytes=8192)
+        allowed_keys = {"game_dir", "policy"} | _AUTO_BACKUP_POLICY_KEYS
+        if body.keys() - allowed_keys:
+            raise HttpJsonError(400, "unknown_field")
+
+        has_policy_obj = "policy" in body
+        flat_policy_keys = body.keys() & _AUTO_BACKUP_POLICY_KEYS
+        if has_policy_obj and flat_policy_keys:
+            raise HttpJsonError(400, "invalid_policy")
+
+        if has_policy_obj:
+            raw_patch = body["policy"]
+            if not isinstance(raw_patch, dict):
+                raise HttpJsonError(400, "invalid_policy")
+            policy_patch: dict[str, Any] = dict(raw_patch)
+        else:
+            policy_patch = {k: body[k] for k in flat_policy_keys}
+
+        from .save_backup import (
+            SaveAutoBackupStore,
+            SaveBackupError,
+            SaveBackupPolicy,
+            detect_save_targets,
+        )
+
+        with lock:
+            require_open()
+            if not auto_backup_ready_locked():
+                raise HttpJsonError(503, "auto_backup_config_load_failed")
+
+            if "game_dir" in body and body["game_dir"] is not None:
+                target_dir = _resolve_auto_backup_game_dir(body["game_dir"])
+            elif vxace_ws is not None:
+                target_dir = vxace_ws.game_dir
+            else:
+                raise HttpJsonError(400, "game_dir_required")
+
+            key = _norm_dir_key(target_dir)
+            existing = auto_backup_entries.get(key) if auto_backup_entries is not None else None
+            base_policy = (
+                SaveBackupPolicy.from_dict(existing["policy"])
+                if existing is not None
+                else SaveBackupPolicy()
+            )
+            backup_root = compute_backup_root_locked(target_dir)
+
+            try:
+                detected = detect_save_targets(target_dir)
+                if not detected.get("supported"):
+                    raise HttpJsonError(400, "unsupported_game_dir")
+                new_policy = SaveBackupPolicy.from_dict(policy_patch, base=base_policy)
+                # 纯内存预校验 game_dir / backup_root / policy 边界，不落盘不启线程
+                SaveAutoBackupStore(target_dir, backup_root, policy=new_policy)
+            except HttpJsonError:
+                raise
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+
+            record = {
+                "game_dir": str(target_dir),
+                "backup_root": str(backup_root),
+                "policy": new_policy.to_dict(),
+                "updated_at": datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            updated_entries = dict(auto_backup_entries or {})
+            updated_entries[key] = record
+            try:
+                persisted = _save_auto_backup_config_file(auto_backup_config_path, updated_entries)
+            except OSError:
+                raise HttpJsonError(500, "auto_backup_config_persist_failed") from None
+            auto_backup_entries = updated_entries
+
+            # 仅当新策略启用或 watcher 已存在时同步更新 watcher；全关时绝不启线程
+            if new_policy.enabled or backup_watcher is not None:
+                watcher = get_backup_watcher_locked()
+                try:
+                    watcher.configure_game(target_dir, backup_root, new_policy)
+                except SaveBackupError as exc:
+                    raise_for_save_backup_error(exc)
+
+            _append_audit(
+                engine,
+                "rpg_backup_auto_config",
+                {
+                    "plugin": PLUGIN_NAME,
+                    "game_dir": str(target_dir),
+                    "backup_root": str(backup_root),
+                    "policy": new_policy.to_dict(),
+                    "persisted": persisted,
+                },
+            )
+            summary = _build_auto_backup_summary_locked(target_dir, limit=30)
+            summary["ok"] = True
+            summary["persisted"] = persisted
+        return _redact(summary)
+
+    def handle_backup_auto_run(request: Any) -> dict[str, Any]:
+        require_admin(request)
+        body = read_json_body(request, max_bytes=8192)
+        if body.keys() - {"game_dir", "reason"}:
+            raise HttpJsonError(400, "unknown_field")
+
+        reason = "manual"
+        if "reason" in body and body["reason"] is not None:
+            reason = _require_text(body["reason"], "invalid_reason", max_len=32).strip()
+
+        from .save_backup import SaveAutoBackupStore, SaveBackupError, SaveBackupPolicy
+
+        with lock:
+            require_open()
+            if "game_dir" in body and body["game_dir"] is not None:
+                target_dir = _resolve_auto_backup_game_dir(body["game_dir"])
+            elif vxace_ws is not None:
+                target_dir = vxace_ws.game_dir
+            else:
+                raise HttpJsonError(400, "game_dir_required")
+
+            config_ok = auto_backup_ready_locked()
+            entries_map = auto_backup_entries if config_ok and auto_backup_entries is not None else {}
+            entry = entries_map.get(_norm_dir_key(target_dir))
+            policy_obj = (
+                SaveBackupPolicy.from_dict(entry["policy"])
+                if entry is not None
+                else SaveBackupPolicy()
+            )
+            backup_root = compute_backup_root_locked(target_dir)
+
+            try:
+                store: SaveAutoBackupStore | None = None
+                if backup_watcher is not None:
+                    try:
+                        store = backup_watcher.get_store(target_dir)
+                    except SaveBackupError:
+                        store = None
+                if store is not None and reason == "manual":
+                    receipt = backup_watcher.run_now(target_dir, force=True)
+                else:
+                    active_store = store or SaveAutoBackupStore(
+                        target_dir, backup_root, policy=policy_obj
+                    )
+                    receipt = active_store.scan_once(force=True, reason=reason)
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+
+            _append_audit(
+                engine,
+                "rpg_backup_auto_run",
+                {
+                    "plugin": PLUGIN_NAME,
+                    "game_dir": str(target_dir),
+                    "engine": receipt.get("engine"),
+                    "reason": receipt.get("reason"),
+                    "created_count": int(receipt.get("created_count", 0)),
+                    "skipped_unchanged": int(receipt.get("skipped_unchanged", 0)),
+                    "snapshot_ids": [
+                        item.get("snapshot_id") for item in (receipt.get("created") or [])
+                    ],
+                },
+            )
+            status_after = _build_auto_backup_summary_locked(target_dir, limit=30)
+            return _redact(
+                {
+                    "ok": True,
+                    **receipt,
+                    "game_dir": str(target_dir),
+                    "backup_root": str(backup_root),
+                    "snapshot_count": status_after["snapshot_count"],
+                    "total_bytes": status_after["total_bytes"],
+                    "snapshots": status_after["snapshots"],
+                    "items": status_after["items"],
+                    "status": status_after,
+                }
+            )
+
+    def handle_backup_auto_restore(request: Any) -> dict[str, Any]:
+        require_admin(request)
+        body = read_json_body(request, max_bytes=8192)
+        if body.keys() - {"game_dir", "snapshot_id", "dry_run", "expected_game_dir"}:
+            raise HttpJsonError(400, "unknown_field")
+
+        from .save_backup import (
+            SaveAutoBackupStore,
+            SaveBackupError,
+            SaveBackupPolicy,
+            detect_save_targets,
+        )
+
+        with lock:
+            require_open()
+            arm_scope = require_arm_token_valid_locked(request)
+            snapshot_id = _require_text(body.get("snapshot_id"), "invalid_snapshot_id", max_len=128)
+            dry_run = _require_bool(body.get("dry_run", False), "invalid_dry_run")
+
+            if "game_dir" in body and body["game_dir"] is not None:
+                target_dir = _resolve_auto_backup_game_dir(body["game_dir"])
+            elif vxace_ws is not None:
+                target_dir = vxace_ws.game_dir
+            else:
+                raise HttpJsonError(400, "game_dir_required")
+
+            if "expected_game_dir" in body:
+                expected_raw = _strip_user_path_quotes(
+                    body["expected_game_dir"], "invalid_game_dir"
+                )
+                if _is_unc_or_device_path(expected_raw):
+                    raise HttpJsonError(400, "invalid_game_dir")
+                try:
+                    expected_resolved: str | Path = Path(expected_raw).expanduser().resolve()
+                except (OSError, ValueError):
+                    expected_resolved = expected_raw
+                if _norm_dir_key(expected_resolved) != _norm_dir_key(target_dir):
+                    raise HttpJsonError(409, "workspace_mismatch")
+
+            try:
+                detected = detect_save_targets(
+                    target_dir, include_autosave=True, include_system_save=True
+                )
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+
+            engine_kind = detected.get("engine")
+            if engine_kind == "vxace":
+                required_scope = "vxace"
+            elif engine_kind in ("mv", "mz"):
+                required_scope = "mvmz"
+            else:
+                required_scope = "all"
+
+            if arm_scope not in ("all", required_scope):
+                raise HttpJsonError(403, "arm_scope_mismatch")
+
+            config_ok = auto_backup_ready_locked()
+            entries_map = auto_backup_entries if config_ok and auto_backup_entries is not None else {}
+            entry = entries_map.get(_norm_dir_key(target_dir))
+            policy_obj = (
+                SaveBackupPolicy.from_dict(entry["policy"])
+                if entry is not None
+                else SaveBackupPolicy()
+            )
+            backup_root = compute_backup_root_locked(target_dir)
+
+            store: SaveAutoBackupStore | None = None
+            if backup_watcher is not None:
+                try:
+                    store = backup_watcher.get_store(target_dir)
+                except SaveBackupError:
+                    store = None
+            if store is None:
+                store = SaveAutoBackupStore(target_dir, backup_root, policy=policy_obj)
+
+            try:
+                result = store.restore_snapshot(snapshot_id, dry_run=dry_run)
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+
+            _append_audit(
+                engine,
+                "rpg_backup_auto_restore",
+                {
+                    "plugin": PLUGIN_NAME,
+                    "game_dir": str(target_dir),
+                    "snapshot_id": snapshot_id,
+                    "dry_run": dry_run,
+                    "restored": bool(result.get("restored")),
+                    "engine": result.get("engine"),
+                    "save_name": result.get("save_name"),
+                    "target_rel_path": result.get("target_rel_path"),
+                    "pre_restore_snapshot_id": result.get("pre_restore_snapshot_id"),
+                    "sha256": result.get("sha256"),
+                },
+            )
+            return _redact(
+                {
+                    **result,
+                    "game_dir": str(target_dir),
+                }
+            )
+
+    def handle_backup_auto_diff(request: Any) -> dict[str, Any]:
+        with lock:
+            require_open()
+        query = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+        raw_game_dir = _single_query_value(query, "game_dir", "invalid_game_dir")
+        raw_snap_a = _single_query_value(query, "snapshot_id_a", "invalid_snapshot_id")
+        if raw_snap_a is None or raw_snap_a.strip() == "":
+            raise HttpJsonError(400, "invalid_snapshot_id")
+        snapshot_id_a = _require_text(raw_snap_a, "invalid_snapshot_id", max_len=128)
+        raw_snap_b = _single_query_value(query, "snapshot_id_b", "invalid_snapshot_id")
+        snapshot_id_b: str | None = None
+        if raw_snap_b is not None and raw_snap_b != "":
+            snapshot_id_b = _require_text(raw_snap_b, "invalid_snapshot_id", max_len=128)
+        max_changes = _parse_int_query(query, "max_changes", default=200, low=1, high=2000)
+
+        with lock:
+            require_open()
+            if raw_game_dir is not None and raw_game_dir.strip() != "":
+                target_dir = _resolve_auto_backup_game_dir(raw_game_dir)
+            elif vxace_ws is not None:
+                target_dir = vxace_ws.game_dir
+            else:
+                raise HttpJsonError(400, "game_dir_required")
+
+            # 懒导入 save_backup，确保禁用插件与未使用时零导入，且严格零写盘
+            from .save_backup import SaveAutoBackupStore, SaveBackupError, SaveBackupPolicy
+
+            config_ok = auto_backup_ready_locked()
+            entries_map = auto_backup_entries if config_ok and auto_backup_entries is not None else {}
+            entry = entries_map.get(_norm_dir_key(target_dir))
+            policy_obj = (
+                SaveBackupPolicy.from_dict(entry["policy"])
+                if entry is not None
+                else SaveBackupPolicy()
+            )
+            backup_root = compute_backup_root_locked(target_dir)
+
+            store: SaveAutoBackupStore | None = None
+            if backup_watcher is not None:
+                try:
+                    store = backup_watcher.get_store(target_dir)
+                except SaveBackupError:
+                    store = None
+            if store is None:
+                store = SaveAutoBackupStore(target_dir, backup_root, policy=policy_obj)
+
+            try:
+                diff = store.diff_snapshots(
+                    snapshot_id_a,
+                    snapshot_id_b,
+                    max_changes=max_changes,
+                )
+            except SaveBackupError as exc:
+                raise_for_save_backup_error(exc)
+
+        return _redact(
+            {
+                **diff,
+                "game_dir": str(target_dir),
+            }
+        )
 
     routes: tuple[tuple[str, str, Callable[[Any], dict[str, Any]], bool], ...] = (
         ("GET", "/api/rpg/status", handle_status, True),
@@ -2057,12 +3258,21 @@ def register_rpg_plugin(
         ("POST", "/api/rpg/vxace/sounds", handle_vxace_sounds, False),
         ("GET", "/api/rpg/vxace/backups", handle_vxace_backups, True),
         ("POST", "/api/rpg/vxace/restore", handle_vxace_restore, False),
+        ("GET", "/api/rpg/vxace/live", handle_vxace_live, True),
+        ("GET", "/api/rpg/vxace/map/routes", handle_vxace_map_routes, True),
+        ("GET", "/api/rpg/vxace/scout", handle_vxace_scout, True),
+        ("GET", "/api/rpg/vxace/doctor", handle_vxace_doctor, True),
         ("GET", "/api/rpg/mvmz/scan", handle_mvmz_scan, True),
         ("POST", "/api/rpg/mvmz/launch", handle_mvmz_launch, False),
         ("POST", "/api/rpg/mvmz/connect", handle_mvmz_connect, True),
         ("GET", "/api/rpg/mvmz/inspect", handle_mvmz_inspect, True),
         ("POST", "/api/rpg/mvmz/mutate", handle_mvmz_mutate, False),
         ("GET", "/api/rpg/mvmz/jct", handle_mvmz_jct, True),
+        ("GET", "/api/rpg/backup/auto/status", handle_backup_auto_status, True),
+        ("POST", "/api/rpg/backup/auto/config", handle_backup_auto_config, False),
+        ("POST", "/api/rpg/backup/auto/run", handle_backup_auto_run, False),
+        ("POST", "/api/rpg/backup/auto/restore", handle_backup_auto_restore, False),
+        ("GET", "/api/rpg/backup/auto/diff", handle_backup_auto_diff, True),
     )
 
     for method, path, handler, read_only in routes:
@@ -2082,6 +3292,9 @@ def attach_to_engine(
     *,
     cdp_eval_factory: Callable[[str], Any] | None = None,
     process_launcher: Callable[[list[str], Path], Any] | None = None,
+    vxace_live_probe_factory: Callable[..., Any] | None = None,
+    vxace_process_finder: Callable[[], list[dict[str, Any]]] | None = None,
+    vxace_doctor_runner: Callable[..., dict[str, Any]] | None = None,
 ) -> Callable[..., bool]:
     """将 ``rpg_studio`` 插件挂载到 ``engine.kernel.hooks`` 的 ``workbench.init`` 事件。"""
 
@@ -2090,6 +3303,9 @@ def attach_to_engine(
             workbench,
             cdp_eval_factory=cdp_eval_factory,
             process_launcher=process_launcher,
+            vxace_live_probe_factory=vxace_live_probe_factory,
+            vxace_process_finder=vxace_process_finder,
+            vxace_doctor_runner=vxace_doctor_runner,
         )
 
     engine.kernel.hooks.register("workbench.init", _on_workbench_init, plugin_name=PLUGIN_NAME)

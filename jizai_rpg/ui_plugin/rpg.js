@@ -73,6 +73,54 @@ const BACKEND_ERROR_ZH = Object.freeze({
   invalid_jct_params: '生成 .jct.json 预设包的参数无效',
   rpg_studio_stopped: 'RPG Studio 后端会话已停止，请重新启动工作台服务',
   unknown_field: '请求包含后端未识别的字段，请刷新页面确保前后端版本一致',
+  game_dir_required: '请先选择或打开一个游戏目录，再执行存档自动备份操作',
+  invalid_policy: '自动备份策略参数无效（间隔 1..300 秒、份数 1..200、容量 8..2048 MB）',
+  unsafe_path: '目标路径被安全策略拦截（禁止网络 UNC 路径与设备路径）',
+  symlink_not_allowed: '检测到符号链接或目录联接（symlink/junction），安全策略已拒绝访问',
+  invalid_backup_root: '自动备份根目录位置不合法（必须位于游戏目录之外）',
+  unsupported_game_dir: '该目录不是受支持的 VX Ace / MV / MZ 游戏目录，无法启用自动备份',
+  snapshot_not_found: '指定的自动备份快照不存在或已被轮换清理，请点击刷新列表',
+  invalid_snapshot_id: '自动备份快照 ID 格式无效，已拒绝恢复',
+  corrupt_snapshot: '自动备份快照清单或数据文件不完整，已拒绝恢复以保护原存档',
+  sha256_mismatch: '自动备份快照 SHA-256 校验未通过（文件可能已损坏），已拒绝恢复',
+  invalid_marshal: 'VX Ace 快照未通过 Marshal 4.8 完整性校验，已拒绝恢复',
+  engine_mismatch: '快照记录的游戏引擎与当前目录不匹配，已拒绝恢复',
+  target_escapes_game_dir: '恢复目标路径越出当前游戏目录边界，已拒绝写入',
+  invalid_restore_target: '目标存档路径状态异常（非普通文件或目录受阻），无法恢复',
+  save_too_large: '单个存档文件超过 64 MiB 安全上限，已跳过自动备份',
+  invalid_save_name: '存档文件名筛选条件不合法，请检查后重试',
+  invalid_limit: '列表数量上限参数不合法，请刷新页面后重试',
+  invalid_reason: '快照触发标签参数不合法',
+  auto_backup_config_load_failed: '自动备份配置文件读取失败，已暂停写盘以保护原配置，请检查 rpg_auto_backup.json',
+  auto_backup_config_persist_failed: '自动备份配置文件写入失败，请检查磁盘空间与写入权限',
+  game_not_configured: '该游戏尚未配置自动备份策略',
+  watcher_stopped: '自动备份守护线程已停止，请重新打开工作台',
+  path_escape: '目标路径越出允许的目录安全边界，操作已拒绝',
+  scan_failed: '扫描存档目录失败，请检查文件权限后重试',
+  save_backup_error: '存档自动备份操作失败，请检查目录状态与权限后重试',
+  vxace_not_open: '尚未打开 VX Ace 游戏目录，无法探测实时进程',
+  vxace_process_not_found: '未检测到运行中的 VX Ace (Game.exe) 进程，请先启动游戏或手动输入地图坐标',
+  multiple_vxace_processes: '检测到多个运行中的 VX Ace 进程，请关闭多余窗口或改用 CLI --pid 指定',
+  vxace_live_unavailable: 'VX Ace 实时进程探针暂不可用（请确认游戏正在运行且当前环境支持只读进程探测）',
+  invalid_pid: '进程 PID 格式无效（必须是正整数）',
+  invalid_include_route: '路线计算开关参数无效',
+  invalid_goal: '目标坐标或事件参数无效（需为非负整数坐标或正整数事件 ID，且不可同时指定）',
+  invalid_map_id: '地图 ID 无效（需为 1..9999 范围内的正整数）',
+  invalid_coord: '地图坐标无效（X 与 Y 均须为 0..9999 范围内的非负整数）',
+  invalid_max_routes: '最大路线条数参数无效（范围 0..64）',
+  event_not_found: '在当前地图中未找到指定事件 ID',
+  invalid_depth: '侦察多跳深度无效（范围 0..3）',
+  invalid_max_maps: '最大侦察地图数无效（范围 1..24）',
+  invalid_include_live: '活进程检测开关参数无效',
+  invalid_max_changes: '最大差异条数参数无效（范围 1..2000）',
+  vxace_doctor_error: 'VX Ace 运行体检执行失败，请检查游戏目录完整性后重试',
+  VxAceDoctorError: 'VX Ace 运行体检执行失败，请检查游戏目录完整性后重试',
+  invalid_pe: '主程序 PE 文件头格式异常，无法解析 4GB LAA 标志',
+  file_too_large: '目标文件超过安全体积上限，已拒绝读取',
+  file_not_found: '找不到指定的游戏目录或存档文件，请检查路径后重试',
+  process_probe_error: '采集活进程体检指标失败，可取消勾选活进程检测后再试',
+  invalid_argument: '请求参数格式或取值范围不合法，请检查后重试',
+  invalid_path: '路径格式无效，请检查后重试',
 });
 
 function extractErrorCode(err) {
@@ -226,6 +274,7 @@ function mountPanel(ctx, container) {
 
   const mvState = {
     connected: false,
+    gameDir: '',
     engine: '',
     engineVersion: '',
     title: '',
@@ -234,6 +283,7 @@ function mountPanel(ctx, container) {
     overview: null,
     lastJct: null,
   };
+  let libraryItemsCache = [];
 
   function hasRoute(method, path) {
     const routes = ctx.manifest?.api_routes;
@@ -291,6 +341,18 @@ function mountPanel(ctx, container) {
   }
 
   async function apiPostRead(path, body) {
+    return ctx.api(path, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function apiPostAdmin(path, body) {
+    if (isReadOnly) {
+      throw new Error('当前为只读令牌，修改功能已锁定');
+    }
     return ctx.api(path, {
       method: 'POST',
       signal: controller.signal,
@@ -741,7 +803,14 @@ function mountPanel(ctx, container) {
         return;
       }
       if (libraryWarning === BACKEND_ERROR_ZH.library_load_failed) reportLibraryFailure({ library_load_failed: false });
-      launcher.setLibrary(Array.isArray(res?.items) ? res.items : []);
+      libraryItemsCache = Array.isArray(res?.items) ? res.items : [];
+      if (mvState.connected && !mvState.gameDir && mvState.port) {
+        const matched = libraryItemsCache.find(
+          it => (it.engine === 'mv' || it.engine === 'mz') && Number(it.last_port) === Number(mvState.port),
+        );
+        if (matched?.game_dir) mvState.gameDir = String(matched.game_dir);
+      }
+      launcher.setLibrary(libraryItemsCache);
     } catch {
       // 游戏库读取失败不阻断主流程
     }
@@ -829,6 +898,7 @@ function mountPanel(ctx, container) {
     await refreshLibrary();
     if (disposed || wsStamp !== vxWorkspaceGen) return;
     if (detected.engine === 'mz' || detected.engine === 'mv') {
+      mvState.gameDir = resolvedDir;
       launcher.setDetected(detected);
       switchMode('mvmz');
       setNotice(`已识别 ${detected.engine.toUpperCase()} 游戏《${detected.game_title || '未命名'}》：可一键启动游戏并自动连接，或扫描已运行窗口`);
@@ -976,6 +1046,12 @@ function mountPanel(ctx, container) {
     mvState.title = String(info.game_title || info.title || '');
     mvState.wsUrl = String(res.ws_url || payload?.ws_url || '');
     mvState.port = payload?.port || extractPortFromWsUrl(mvState.wsUrl);
+    if (!mvState.gameDir && mvState.port && libraryItemsCache.length > 0) {
+      const matched = libraryItemsCache.find(
+        it => (it.engine === 'mv' || it.engine === 'mz') && Number(it.last_port) === Number(mvState.port),
+      );
+      if (matched?.game_dir) mvState.gameDir = String(matched.game_dir);
+    }
     mvState.overview = null;
 
     launcher.setDetected(null);
@@ -1018,6 +1094,7 @@ function mountPanel(ctx, container) {
     const res = await apiPostWrite(RPG_EXTRA_API.MVMZ_LAUNCH, body, dryRun);
     if (disposed || pollId !== launchPollGen) return;
     reportLibraryFailure(res);
+    mvState.gameDir = String(res?.game_dir || dir);
     showReceipt('启动 MV/MZ 调试会话', res, dryRun);
     if (dryRun) {
       setNotice(`干跑预演：计划使用端口 ${res.port} 启动 ${res.exe_name}`);
@@ -1027,7 +1104,8 @@ function mountPanel(ctx, container) {
     await refreshLibrary();
     if (disposed || pollId !== launchPollGen) return;
     const chosenPort = Number(res.port);
-    setNotice(`已启动 ${res.exe_name}（端口 ${chosenPort}），正在等待游戏画面加载并自动连接…`);
+    const autoWatchHint = res.auto_backup_watching ? '（存档自动备份守护已自动激活）' : '';
+    setNotice(`已启动 ${res.exe_name}（端口 ${chosenPort}）${autoWatchHint}，正在等待游戏画面加载并自动连接…`);
 
     // 轮询自动接管连接（最多 12 次，每次间隔 850ms；与 mvSessionGen 解耦，卸载或手动连接时立即回收）
     let attempts = 0;
@@ -1334,6 +1412,163 @@ function mountPanel(ctx, container) {
     setNotice('已复制 .jct.json 到剪贴板');
   }
 
+  function hasAutoBackupSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.BACKUP_AUTO_STATUS);
+  }
+
+  function hasAutoBackupDiffSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.BACKUP_AUTO_DIFF);
+  }
+
+  function hasVxLiveSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.VXACE_LIVE);
+  }
+
+  function hasVxMapRoutesSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.VXACE_MAP_ROUTES);
+  }
+
+  function hasVxScoutSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.VXACE_SCOUT);
+  }
+
+  function hasVxRadarSupport() {
+    return hasVxMapRoutesSupport() || hasVxScoutSupport();
+  }
+
+  function hasVxDoctorSupport() {
+    return hasRoute('GET', RPG_EXTRA_API.VXACE_DOCTOR);
+  }
+
+  function getAutoBackupGameDir() {
+    if (activeMode === 'vxace') {
+      return vxState.loaded ? vxState.gameDir : '';
+    }
+    return mvState.gameDir || '';
+  }
+
+  async function fetchAutoBackupStatus(params = {}) {
+    if (!hasAutoBackupSupport()) {
+      throw new Error('当前后端未启用存档自动备份接口');
+    }
+    return apiGet(RPG_EXTRA_API.BACKUP_AUTO_STATUS, params);
+  }
+
+  async function fetchAutoBackupDiff(params = {}) {
+    if (!hasAutoBackupDiffSupport()) {
+      throw new Error('当前后端未启用自动备份快照对比接口');
+    }
+    return apiGet(RPG_EXTRA_API.BACKUP_AUTO_DIFF, params);
+  }
+
+  async function fetchVxLive(params = {}) {
+    if (!hasVxLiveSupport()) {
+      throw new Error('当前后端未启用 VX Ace 实时活体探针接口');
+    }
+    return apiGet(RPG_EXTRA_API.VXACE_LIVE, params);
+  }
+
+  async function fetchVxMapRoutes(params = {}) {
+    if (!hasVxMapRoutesSupport()) {
+      throw new Error('当前后端未启用 VX Ace 地图寻路接口');
+    }
+    return apiGet(RPG_EXTRA_API.VXACE_MAP_ROUTES, params);
+  }
+
+  async function fetchVxScout(params = {}) {
+    if (!hasVxScoutSupport()) {
+      throw new Error('当前后端未启用 VX Ace 事件侦察接口');
+    }
+    return apiGet(RPG_EXTRA_API.VXACE_SCOUT, params);
+  }
+
+  async function fetchVxDoctor(params = {}) {
+    if (!hasVxDoctorSupport()) {
+      throw new Error('当前后端未启用 VX Ace 运行体检接口');
+    }
+    return apiGet(RPG_EXTRA_API.VXACE_DOCTOR, params);
+  }
+
+  async function configureAutoBackup(body) {
+    if (!hasRoute('POST', RPG_EXTRA_API.BACKUP_AUTO_CONFIG)) {
+      throw new Error('当前后端未启用自动备份配置接口');
+    }
+    const res = await apiPostAdmin(RPG_EXTRA_API.BACKUP_AUTO_CONFIG, body);
+    if (disposed) return res;
+    showReceipt('存档自动备份配置', res, false);
+    const enabled = Boolean(res?.policy?.enabled ?? res?.enabled);
+    setNotice(
+      enabled
+        ? `已开启存档自动备份（每 ${res?.policy?.interval_sec ?? 5} 秒扫描，保留 ${res?.policy?.max_snapshots ?? 20} 份）`
+        : '已保存自动备份策略（自动守护已关闭）',
+    );
+    return res;
+  }
+
+  async function runAutoBackupNow(body) {
+    if (!hasRoute('POST', RPG_EXTRA_API.BACKUP_AUTO_RUN)) {
+      throw new Error('当前后端未启用立即快照接口');
+    }
+    const res = await apiPostAdmin(RPG_EXTRA_API.BACKUP_AUTO_RUN, body);
+    if (disposed) return res;
+    showReceipt('立即存档快照', res, false);
+    const created = Number(res?.created_count || 0);
+    const skipped = Number(res?.skipped_unchanged || 0);
+    setNotice(
+      created > 0
+        ? `已新增 ${created} 份自动备份快照（${skipped} 份未变化已跳过）`
+        : `当前存档与最新快照一致，未重复写盘（已检查 ${skipped} 份）`,
+    );
+    return res;
+  }
+
+  async function restoreAutoBackup({ game_dir, snapshot_id, dry_run } = {}) {
+    if (!hasRoute('POST', RPG_EXTRA_API.BACKUP_AUTO_RESTORE)) {
+      throw new Error('当前后端未启用自动备份恢复接口');
+    }
+    const targetDir = cleanUserPathInput(game_dir || getAutoBackupGameDir());
+    if (!targetDir) {
+      throw new Error('请先选择或打开一个游戏目录');
+    }
+    const dryRun = dry_run !== undefined ? Boolean(dry_run) : dryRunMode;
+    const isVxTarget = activeMode === 'vxace' && vxState.loaded && vxState.gameDir === targetDir;
+    const vxStamp = vxWorkspaceGen;
+    const res = await apiPostWrite(
+      RPG_EXTRA_API.BACKUP_AUTO_RESTORE,
+      {
+        game_dir: targetDir,
+        expected_game_dir: targetDir,
+        snapshot_id: String(snapshot_id || ''),
+        dry_run: dryRun,
+      },
+      dryRun,
+      () => {
+        if (disposed) throw new DOMException('已卸载', 'AbortError');
+        if (isVxTarget && (vxStamp !== vxWorkspaceGen || vxState.gameDir !== targetDir)) {
+          throw new DOMException('工作区已切换', 'AbortError');
+        }
+      },
+    );
+    if (disposed) return res;
+    const saveLabel = String(res?.save_name || snapshot_id || '存档');
+    showReceipt(`恢复自动备份 ${saveLabel}`, res, dryRun);
+    if (dryRun) {
+      setNotice(`预检通过：可将 ${saveLabel} 恢复至 ${res?.target_rel_path || saveLabel}（未落盘）`);
+      return res;
+    }
+    setNotice(
+      res?.pre_restore_snapshot_id
+        ? `已恢复 ${saveLabel}（恢复前原存档已自动留底 ${res.pre_restore_snapshot_id}）`
+        : `已恢复 ${saveLabel}`,
+    );
+    if (isVxTarget && vxStamp === vxWorkspaceGen && vxState.selectedSave) {
+      await loadVxSave(vxState.selectedSave, { silent: true, fromMutation: true });
+      await refreshVxBackups();
+      renderAllViews();
+    }
+    return res;
+  }
+
   // ------------------------------------------------------------------
   // 6. 装配统一控制台、5 大玩家主标签页与子视图
   // ------------------------------------------------------------------
@@ -1381,6 +1616,23 @@ function mountPanel(ctx, container) {
       return { items: list };
     },
     fetchMvInspect: params => apiGet(RPG_API.MVMZ_INSPECT, params),
+    hasAutoBackupSupport,
+    hasAutoBackupDiffSupport,
+    hasVxLiveSupport,
+    hasVxMapRoutesSupport,
+    hasVxScoutSupport,
+    hasVxRadarSupport,
+    hasVxDoctorSupport,
+    getAutoBackupGameDir,
+    fetchAutoBackupStatus,
+    fetchAutoBackupDiff,
+    fetchVxLive,
+    fetchVxMapRoutes,
+    fetchVxScout,
+    fetchVxDoctor,
+    configureAutoBackup,
+    runAutoBackupNow,
+    restoreAutoBackup,
   };
 
   const launcher = createLauncherBar(hostApi);
@@ -1683,8 +1935,10 @@ function mountPanel(ctx, container) {
     vxState.originalSoundNames.clear();
     vxState.saveData = null;
     vxState.backups = [];
+    mvState.gameDir = '';
     mvState.overview = null;
     mvState.lastJct = null;
+    libraryItemsCache = [];
 
     launcher.dispose();
     quickPanel.dispose();

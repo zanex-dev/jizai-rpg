@@ -568,11 +568,13 @@ class VxAceWorkspace:
             result[oid] = rec
         return result
 
-    def _parse_map_infos(self) -> dict[int, dict[str, Any]]:
-        parsed = self._read_single_data_file("MapInfos.rvdata2")
-        if parsed is None:
-            return {}
-        root, sr = parsed
+    def _parse_map_infos_chunk(
+        self,
+        root: Any,
+        sr: MarshalReader,
+        *,
+        id_offset: int = 0,
+    ) -> dict[int, dict[str, Any]]:
         node, _ = _strip_wrappers(root, sr)
         if not (isinstance(node, tuple) and node and node[0] == "HASH"):
             raise VxAceError("MapInfos.rvdata2 root is not a Hash")
@@ -583,12 +585,82 @@ class VxAceWorkspace:
             if mid is None or not (isinstance(obj, tuple) and obj and obj[0] == "OBJ"):
                 continue
             ivs = obj[2]
-            maps[mid] = {
-                "id": mid,
+            raw_parent = unwrap_int(ivs.get("@parent_id"), sr)
+            parent_id = (
+                id_offset + raw_parent
+                if (id_offset > 0 and raw_parent is not None and raw_parent > 0)
+                else raw_parent
+            )
+            global_id = id_offset + mid
+            maps[global_id] = {
+                "id": global_id,
                 "name": unwrap_str(ivs.get("@name"), sr)[0] or "",
-                "parent_id": unwrap_int(ivs.get("@parent_id"), sr),
+                "parent_id": parent_id,
                 "order": unwrap_int(ivs.get("@order"), sr),
             }
+        return maps
+
+    def _read_over_map_infos_file(self, div: int) -> tuple[Any, MarshalReader] | None:
+        vol_name = "Map" if div == 1 else f"Map{div}"
+        if self.data_dir.is_symlink():
+            raise ValueError(f"Data directory must not be a symlink: {self.data_dir}")
+        resolved_data = self.data_dir.resolve()
+        if not resolved_data.is_relative_to(self.game_dir):
+            raise ValueError(f"Data directory escapes game_dir: {self.data_dir}")
+        raw_vol = resolved_data / vol_name
+        if raw_vol.is_symlink():
+            raise ValueError(f"Over-map directory must not be a symlink: {vol_name!r}")
+        if not raw_vol.exists():
+            return None
+        resolved_vol = raw_vol.resolve()
+        if (
+            resolved_vol.parent != resolved_data
+            or not resolved_vol.is_relative_to(self.game_dir)
+            or not resolved_vol.is_dir()
+        ):
+            return None
+        raw_sub = resolved_vol / "Data"
+        if raw_sub.is_symlink():
+            raise ValueError(f"Over-map Data directory must not be a symlink: {vol_name}/Data")
+        if not raw_sub.exists():
+            return None
+        resolved_sub = raw_sub.resolve()
+        if (
+            resolved_sub.parent != resolved_vol
+            or not resolved_sub.is_relative_to(self.game_dir)
+            or not resolved_sub.is_dir()
+        ):
+            return None
+        raw_info = resolved_sub / "MapInfos.rvdata2"
+        if raw_info.is_symlink():
+            raise ValueError(f"Over-map MapInfos must not be a symlink: {vol_name}/Data/MapInfos.rvdata2")
+        if not raw_info.exists():
+            return None
+        resolved_info = raw_info.resolve()
+        if (
+            resolved_info.parent != resolved_sub
+            or not resolved_info.is_relative_to(self.game_dir)
+            or not resolved_info.is_file()
+        ):
+            return None
+        chunks = parse_all_chunks(resolved_info.read_bytes())
+        return chunks[0][1], chunks[0][2]
+
+    def _parse_map_infos(self) -> dict[int, dict[str, Any]]:
+        maps: dict[int, dict[str, Any]] = {}
+        parsed = self._read_single_data_file("MapInfos.rvdata2")
+        if parsed is not None:
+            maps.update(self._parse_map_infos_chunk(parsed[0], parsed[1], id_offset=0))
+        for div in range(1, 10):
+            vol_parsed = self._read_over_map_infos_file(div)
+            if vol_parsed is None:
+                continue
+            for global_id, rec in self._parse_map_infos_chunk(
+                vol_parsed[0],
+                vol_parsed[1],
+                id_offset=div * 1000,
+            ).items():
+                maps.setdefault(global_id, rec)
         return maps
 
     def _parse_system_lists(self) -> tuple[dict[int, str], dict[int, str], list[dict[str, Any]]]:

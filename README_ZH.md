@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://github.com/zanex-dev/jizai-rpg/blob/523855c4c24f346f7adfcacf502c2a6de1f82fa5/README_ZH.md"><strong>📖 阅读原文</strong></a> · <a href="AGENTS.md">架构导览</a> · <a href="https://github.com/zanex-dev/jizaihou">自在法底座 (<code>jizaihou</code>)</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://github.com/zanex-dev/jizai-rpg/blob/523855c4c24f346f7adfcacf502c2a6de1f82fa5/README_ZH.md"><strong>📖 阅读原文</strong></a> · <a href="CHANGELOG_ZH.md">更新日志</a> · <a href="AGENTS.md">架构导览</a> · <a href="https://github.com/zanex-dev/jizaihou">自在法底座 (<code>jizaihou</code>)</a>
 </p>
 
 过完一段剧情回到村口，守卫终于让路了。想知道是哪一步起了作用？如果你有剧情前后的两份 VX Ace 存档，可以把它们放在一起看，找出变动的开关、变量和物品。
@@ -25,7 +25,7 @@
 | VX Ace | 有未加密 `Data/System.rvdata2` 的游戏目录，存档在根目录或 `Save/` 下 | 离线查看、比较和编辑 `.rvdata2`。改写前备份，可撤销 |
 | MV / MZ | 支持本机调试连接的 NW.js 版游戏 | 连接运行中的游戏，查看角色、道具和地图。要保留修改，请在游戏里另存一份 |
 
-工具不解包 `Game.rgss3a`，也不离线修改 `.rpgsave` 或 `.rmmzsave`。不支持联网或多人游戏。
+三款引擎的存档都能整份备份和恢复。只有 VX Ace 支持离线编辑存档里的单项数据。工具不解包 `Game.rgss3a`，不支持联网或多人游戏。
 
 <a id="start"></a><a id="-30-秒快速上手"></a>
 
@@ -77,7 +77,7 @@ python3 -m venv .venv
 
 ## VX Ace 命令行参考
 
-只用 `vxace` 子命令时可以单独安装 `jizai-rpg`。以下命令假定虚拟环境已激活，或将 `jizai-rpg` 换成上面对应的完整程序路径。把示例路径和存档文件名换成自己的。`wash` 和 `mute` 默认只预览，**加 `--apply` 就会写入文件**。`Data/DataEx.rvdata2` 超过 16 MiB 时默认跳过缓存同步，只有指定 `--sync-dataex` 才会同步。
+离线使用 VX Ace 命令只需安装 `jizai-rpg`。`vxace live` 和 `vxace scout --live` 需要 Windows 和支持 `NativeProcessSlot.scan_struct` 的 `jizaihou`，可按上文安装。以下命令假定虚拟环境已激活，或将 `jizai-rpg` 换成上面对应的完整程序路径。把示例路径和存档文件名换成自己的。`wash` 和 `mute` 默认只预览，**加 `--apply` 就会写入文件**。`Data/DataEx.rvdata2` 超过 16 MiB 时默认跳过缓存同步，只有指定 `--sync-dataex` 才会同步。
 
 ```bash
 # 查看游戏目录摘要、DataEx 缓存与存档列表（支持 --json）
@@ -123,7 +123,7 @@ backups = ws.list_backups(limit=20)
 bundle = build_mvmz_jct_bundle(app_name="my_rpg_mz", author="player")
 ```
 
-安装可选依赖 `jizaihou` 后，可将面板和 23 条路由挂载到已有的 `engine` 实例。
+安装可选依赖 `jizaihou` 后，可将面板和 32 条路由挂载到已有的 `engine` 实例。
 
 ```python
 from jizaihou.bridges.web_ui import JizaiWebWorkbench
@@ -142,14 +142,14 @@ with JizaiWebWorkbench(engine, plugin_dirs=[str(UI_PLUGIN_DIR)]) as workbench:
 | `jizai_rpg/marshal48.py` | 纯标准库 Ruby Marshal 4.8 编解码器与原位字节补丁引擎：精确字节跨度追踪、`LINK` 引用解析、裸字符串 UTF-8 IVAR 无损升级、写盘前强制全量回读校验（`apply_byte_patches(..., verify=True)`）。 |
 | `jizai_rpg/vxace.py` | VX Ace 工作区引擎（`VxAceWorkspace`）：游戏根目录与 `Save/` 双兼容扫描、数据库/存档/开关/变量/Diff 读取、标准 `Hash` 与魔改 `Item_List`/`Item_Data` 背包修改、防 `LINK` 冲突洗名、系统音效静音与 `DataEx.rvdata2` 同步、`_versions/` 留底与安全回滚。 |
 | `jizai_rpg/mvmz.py` | MV / MZ 实时 CDP 适配器（`MvMzCdpAdapter`）：仅限本机回环 `ws://`、严格类型/范围校验（拒把 `bool` 当 `int`）、纯 ES5 IIFE JSON 转义防注入、`.jct.json` 便携预设生成（`build_mvmz_jct_bundle`）。 |
-| `jizai_rpg/workbench_plugin.py` | 自在法 Web 工作台后端插件（`PLUGIN_NAME="rpg_studio"`）：注册 **23 条精确静态 `/api/rpg/*` 路由**（14 只读 + 9 管理/写接口，覆盖状态/布防、统一游戏库、引擎自动识别、VX Ace 读写与备份恢复、MV/MZ 回环扫描/官方 NW.js 启动/连接/实时修改与 JCT 导出）。 |
+| `jizai_rpg/workbench_plugin.py` | `rpg_studio` 插件注册 **32 条 `/api/rpg/*` 路由**（20 条只读、12 条管理员专用），覆盖游戏库、引擎识别、VX Ace 分析与编辑、MV/MZ 会话与 JCT 导出，以及存档备份和恢复。 |
 | `jizai_rpg/ui_plugin/` | 严格 CSP 模块化前端插件（`rpg.js` / `rpg_dom.js` / `rpg_quick.js` / `rpg_views.js` / `rpg.css`）：纯 DOM 构造，零 `innerHTML`/`outerHTML`/`eval`/`Function`/内联 `<style>`/`style=`/`.style`/外部链接/`localStorage`/`sessionStorage`。 |
-| `jizai_rpg/cli.py` | 统一命令行入口 `jizai-rpg`：`ui` 回环工作台启动器与 `vxace`（`summary`、`inspect`、`diff`、`wash`、`mute`） 子命令。 |
+| `jizai_rpg/cli.py` | `jizai-rpg ui` 打开本机工作台。`vxace` 支持 `summary`、`inspect`、`diff`、`wash`、`mute`、`live`、`map`、`scout` 和 `doctor`。`backup` 管理存档快照与监控。 |
 
 **写入与访问控制**：
-- **零第三方运行时依赖**：`dependencies = []`，全部功能仅使用 Python `>= 3.15` 标准库，工作台需另装 `jizaihou`。
-- **VX Ace 写入铁律**：单段 `.rvdata2` 文件名校验阻断路径穿越；任何写入先内存全量回读验证，再无覆盖留底至 `_versions/`，最后 `os.replace` 原子写盘；回滚备份前也会先留一份回滚前快照。
-- **全链路工作台门控**：继承自在法回环 Host/Origin 校验与管理员/只读双 Bearer 令牌隔离；全部写接口（含 `dry_run=True`）强制校验作用域与有效期（最长 `900s`）的单一 `X-Jizai-Arm` 布防头并写入 `engine.audit_ledger` SHA-256 审计链；停机钩子自动回收全部 CDP 会话；遵守 `JIZAIHOU_DISABLE_PLUGINS` / `JIZAIHOU_DISABLED_PLUGINS` 禁用不导入语义。
+- **运行环境**　插件核心仅使用 Python 3.15+ 标准库。工作台和 VX Ace 实时定位还需安装 `jizaihou`。
+- **VX Ace 存档**　直接编辑时会检查 `.rvdata2` 文件名，在内存中校验 Marshal 4.8 数据，将原件备份至 `_versions/`，最后原子替换。可选的存档监控功能将快照保存在游戏目录外。
+- **工作台权限**　工作台校验 Host 和 Origin，区分只读令牌与管理员令牌。修改游戏数据、启动游戏和恢复快照还需提供作用域匹配的 `X-Jizai-Arm` 令牌（最长有效 900 秒）。工作台将变更记入 `engine.audit_ledger`，关闭时断开 CDP 会话并停止存档监控。`JIZAIHOU_DISABLE_PLUGINS` 和 `JIZAIHOU_DISABLED_PLUGINS` 可阻止加载已禁用的插件。
 
 更多模块符号路标与单测映射请参阅 [AGENTS.md](AGENTS.md)。
 

@@ -76,12 +76,21 @@ _ALL_RPG_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/rpg/vxace/sounds"),
     ("GET", "/api/rpg/vxace/backups"),
     ("POST", "/api/rpg/vxace/restore"),
+    ("GET", "/api/rpg/vxace/live"),
+    ("GET", "/api/rpg/vxace/map/routes"),
+    ("GET", "/api/rpg/vxace/scout"),
+    ("GET", "/api/rpg/vxace/doctor"),
     ("GET", "/api/rpg/mvmz/scan"),
     ("POST", "/api/rpg/mvmz/launch"),
     ("POST", "/api/rpg/mvmz/connect"),
     ("GET", "/api/rpg/mvmz/inspect"),
     ("POST", "/api/rpg/mvmz/mutate"),
     ("GET", "/api/rpg/mvmz/jct"),
+    ("GET", "/api/rpg/backup/auto/status"),
+    ("POST", "/api/rpg/backup/auto/config"),
+    ("POST", "/api/rpg/backup/auto/run"),
+    ("POST", "/api/rpg/backup/auto/restore"),
+    ("GET", "/api/rpg/backup/auto/diff"),
 )
 
 _WRITE_ROUTES: tuple[str, ...] = (
@@ -94,6 +103,9 @@ _WRITE_ROUTES: tuple[str, ...] = (
     "/api/rpg/vxace/restore",
     "/api/rpg/mvmz/mutate",
     "/api/rpg/mvmz/launch",
+    "/api/rpg/backup/auto/config",
+    "/api/rpg/backup/auto/run",
+    "/api/rpg/backup/auto/restore",
 )
 
 _ARMED_WRITE_ROUTES: tuple[str, ...] = (
@@ -103,6 +115,7 @@ _ARMED_WRITE_ROUTES: tuple[str, ...] = (
     "/api/rpg/vxace/restore",
     "/api/rpg/mvmz/mutate",
     "/api/rpg/mvmz/launch",
+    "/api/rpg/backup/auto/restore",
 )
 
 
@@ -227,6 +240,69 @@ class FakeCdpSession:
         self.close_count += 1
 
 
+class FakeVxAceLiveProbe:
+    """带上下文关闭追踪的离线 VX Ace 活体探针桩（零真实进程访问）。"""
+
+    def __init__(
+        self,
+        pid: int,
+        *,
+        game_dir: Path | None = None,
+        overview_override: dict | None = None,
+        overview_error: Exception | None = None,
+    ) -> None:
+        self.pid = pid
+        self.game_dir = game_dir
+        self.overview_override = overview_override
+        self.overview_error = overview_error
+        self.entered = False
+        self.closed = False
+        self.exit_count = 0
+        self.calls: list[tuple[bool, tuple[int, int] | None]] = []
+
+    def __enter__(self) -> FakeVxAceLiveProbe:
+        self.entered = True
+        return self
+
+    def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+        self.closed = True
+        self.exit_count += 1
+
+    def get_overview(
+        self,
+        *,
+        include_route: bool = False,
+        goal: tuple[int, int] | None = None,
+    ) -> dict:
+        self.calls.append((include_route, goal))
+        if self.overview_error is not None:
+            raise self.overview_error
+        if self.overview_override is not None:
+            return dict(self.overview_override)
+        route_payload = None
+        if include_route:
+            route_payload = {
+                "map_id": 1,
+                "map_name": "伊利亚斯维尔",
+                "start": [10, 15],
+                "goal": list(goal) if goal is not None else None,
+                "reachable": True,
+                "steps": 6,
+                "segments": [{"direction": "右", "steps": 6, "to": [16, 15]}],
+            }
+        return {
+            "engine": "vxace",
+            "mode": "live_native",
+            "pid": self.pid,
+            "game_dir": str(self.game_dir) if self.game_dir is not None else None,
+            "layout_source": "save",
+            "map": {"found": True, "map_id": 1, "map_name": "伊利亚斯维尔"},
+            "player": {"found": True, "source": "live_player_memory", "x": 10, "y": 15, "direction": 2},
+            "party": {"found": True, "gold": 1200, "steps": 321, "in_battle": False},
+            "route": route_payload,
+        }
+
+
 class RpgWorkbenchPluginTests(unittest.TestCase):
     """覆盖全量 `/api/rpg/*` 路由、安全门禁、读写闭环、审计链与停机/卸载契约。"""
 
@@ -286,6 +362,63 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
 
         self.cdp_factory = cdp_factory
         self.process_launcher = fake_launcher
+
+        self.live_processes: list[dict] = [
+            {"pid": 3456, "name": "Game.exe", "exe_path": "C:\\Mock\\Game.exe"}
+        ]
+        self.live_finder_calls = 0
+        self.live_finder_error: Exception | None = None
+        self.live_probe_error: Exception | None = None
+        self.live_overview_error: Exception | None = None
+        self.live_overview_override: dict | None = None
+        self.created_live_probes: list[FakeVxAceLiveProbe] = []
+
+        def fake_process_finder() -> list[dict]:
+            self.live_finder_calls += 1
+            if self.live_finder_error is not None:
+                raise self.live_finder_error
+            return [dict(item) for item in self.live_processes]
+
+        def fake_live_probe_factory(pid: int, *, game_dir: Path | None = None) -> FakeVxAceLiveProbe:
+            if self.live_probe_error is not None:
+                raise self.live_probe_error
+            probe = FakeVxAceLiveProbe(
+                pid,
+                game_dir=game_dir,
+                overview_override=self.live_overview_override,
+                overview_error=self.live_overview_error,
+            )
+            self.created_live_probes.append(probe)
+            return probe
+
+        self.live_process_finder = fake_process_finder
+        self.live_probe_factory = fake_live_probe_factory
+
+        self.doctor_calls: list[tuple[Path, str | None, bool]] = []
+        self.doctor_override: dict | None = None
+        self.doctor_error: Exception | None = None
+
+        def fake_doctor_runner(
+            game_dir: Path | str,
+            *,
+            save_name: str | None = None,
+            include_live: bool = True,
+        ) -> dict:
+            self.doctor_calls.append((Path(game_dir), save_name, include_live))
+            if self.doctor_error is not None:
+                raise self.doctor_error
+            if self.doctor_override is not None:
+                return dict(self.doctor_override)
+            from jizai_rpg.vxace_doctor import run_vxace_doctor
+
+            return run_vxace_doctor(
+                game_dir,
+                save_name=save_name,
+                include_live=include_live,
+                process_probe=lambda **_kw: [],
+            )
+
+        self.doctor_runner = fake_doctor_runner
 
         # 合成 MZ / MV / Unknown 目录夹具（纯文件，无真实二进制）
         self.mz_dir = self.root / "mz_game"
@@ -367,6 +500,9 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
             self.engine,
             cdp_eval_factory=self.cdp_factory,
             process_launcher=self.process_launcher,
+            vxace_live_probe_factory=self.live_probe_factory,
+            vxace_process_finder=self.live_process_finder,
+            vxace_doctor_runner=self.doctor_runner,
         )
         with patch("jizaihou.bridges.web_ui._BUILTIN_UI_PLUGINS", ()):
             self.ui = JizaiWebWorkbench(
@@ -428,10 +564,17 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
     def test_exports_and_manifest_routes(self) -> None:
         self.assertEqual(PLUGIN_NAME, "rpg_studio")
         self.assertEqual(UI_PLUGIN_DIR.name, "ui_plugin")
+        self.assertEqual(len(_ALL_RPG_ROUTES), 32)
 
         code, manifest = self.api("/api/ui/manifest")
         self.assertEqual(code, 200)
         route_pairs = {(item["method"], item["path"]) for item in manifest["api_routes"]}
+        rpg_routes = {
+            (item["method"], item["path"])
+            for item in manifest["api_routes"]
+            if item["path"].startswith("/api/rpg/")
+        }
+        self.assertEqual(len(rpg_routes), 32)
         for method, path in _ALL_RPG_ROUTES:
             self.assertIn((method, path), route_pairs)
 
@@ -449,10 +592,19 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
             ("/api/rpg/vxace/mutate", "POST"),
             ("/api/rpg/vxace/backups", "GET"),
             ("/api/rpg/vxace/restore", "POST"),
+            ("/api/rpg/vxace/live", "GET"),
+            ("/api/rpg/vxace/map/routes", "GET"),
+            ("/api/rpg/vxace/scout", "GET"),
+            ("/api/rpg/vxace/doctor", "GET"),
             ("/api/rpg/mvmz/scan", "GET"),
             ("/api/rpg/mvmz/launch", "POST"),
             ("/api/rpg/mvmz/connect", "POST"),
             ("/api/rpg/mvmz/mutate", "POST"),
+            ("/api/rpg/backup/auto/status", "GET"),
+            ("/api/rpg/backup/auto/config", "POST"),
+            ("/api/rpg/backup/auto/run", "POST"),
+            ("/api/rpg/backup/auto/restore", "POST"),
+            ("/api/rpg/backup/auto/diff", "GET"),
             ("/api/rpg/status?token=" + self.ADMIN_TOKEN, "GET"),
         ):
             code, payload = self.api(path, method, {} if method == "POST" else None, token=None)
@@ -500,11 +652,17 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
             "/api/rpg/vxace/switches?save=Save01.rvdata2",
             "/api/rpg/vxace/variables?save=Save01.rvdata2",
             "/api/rpg/vxace/backups",
+            "/api/rpg/vxace/live",
             "/api/rpg/mvmz/scan",
             "/api/rpg/mvmz/jct",
+            "/api/rpg/backup/auto/status",
         ):
             code, payload = self.api(path, token=self.READER_TOKEN)
             self.assertEqual(code, 200, (path, payload))
+
+        # 只读令牌查询自动备份状态绝不落盘配置文件或备份目录
+        self.assertFalse((self.engine.kernel.home / "rpg_auto_backup.json").exists())
+        self.assertFalse((self.engine.kernel.home / "rpg_auto_backups").exists())
 
         code, detected = self.api(
             "/api/rpg/detect",
@@ -573,6 +731,11 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
             },
             "/api/rpg/mvmz/mutate": {"operations": {"gold": 999}, "dry_run": True},
             "/api/rpg/mvmz/launch": {"game_dir": str(self.mz_dir), "dry_run": True},
+            "/api/rpg/backup/auto/restore": {
+                "game_dir": str(self.game_dir),
+                "snapshot_id": "20260101_000000_manual",
+                "dry_run": True,
+            },
         }
         self.assertEqual(set(payloads.keys()), set(_ARMED_WRITE_ROUTES))
         for path, body in payloads.items():
@@ -638,7 +801,7 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
             self.assertEqual(code, 403, (mvmz_path, res))
             self.assertEqual(res, {"error": "arm_scope_mismatch"})
 
-        # mvmz 令牌调用 vxace/restore -> 403
+        # mvmz 令牌调用 vxace/restore 与 VX Ace 自动备份恢复 -> 403
         mvmz_headers = self.arm_headers(scope="mvmz", ttl_sec=60)
         code, res = self.api(
             "/api/rpg/vxace/restore",
@@ -649,8 +812,29 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
         self.assertEqual(code, 403)
         self.assertEqual(res, {"error": "arm_scope_mismatch"})
 
-        # 重新布防 vxace 以继续后续断言
+        code, res = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            payloads["/api/rpg/backup/auto/restore"],
+            headers=mvmz_headers,
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(res, {"error": "arm_scope_mismatch"})
+
+        # 重新布防 vxace 以继续后续断言，并验证 vxace 令牌不能恢复 MZ 自动备份
         vx_headers = self.arm_headers(scope="vxace", ttl_sec=60)
+        code, res = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.mz_dir),
+                "snapshot_id": "20260101_000000_manual",
+                "dry_run": True,
+            },
+            headers=vx_headers,
+        )
+        self.assertEqual(code, 403)
+        self.assertEqual(res, {"error": "arm_scope_mismatch"})
 
         # 作用域匹配调用 dry_run 成功
         code, res = self.api(
@@ -1142,6 +1326,8 @@ class RpgWorkbenchPluginTests(unittest.TestCase):
                 self.ui,
                 cdp_eval_factory=self.cdp_factory,
                 process_launcher=self.process_launcher,
+                vxace_live_probe_factory=self.live_probe_factory,
+                vxace_process_finder=self.live_process_finder,
             )
         )
         code, status = self.api("/api/rpg/status")
@@ -1915,6 +2101,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             direct = register_rpg_plugin(ui)
             assert direct is False, f"expected register_rpg_plugin to return False in {mode}"
             assert "jizai_rpg.mvmz" not in sys.modules, "jizai_rpg.mvmz must not be imported when disabled"
+            assert "jizai_rpg.vxace_live" not in sys.modules, "jizai_rpg.vxace_live must not be imported when disabled"
+            assert "jizai_rpg.vxace_map" not in sys.modules, "jizai_rpg.vxace_map must not be imported when disabled"
+            assert "jizai_rpg.vxace_scout" not in sys.modules, "jizai_rpg.vxace_scout must not be imported when disabled"
+            assert "jizai_rpg.vxace_doctor" not in sys.modules, "jizai_rpg.vxace_doctor must not be imported when disabled"
+            assert "jizai_rpg.save_backup" not in sys.modules, "jizai_rpg.save_backup must not be imported when disabled"
             with closing(http.client.HTTPConnection(ui.host, ui.port, timeout=3)) as conn:
                 conn.request("GET", "/api/rpg/status", headers={"Authorization": "Bearer t-admin"})
                 resp = conn.getresponse()
@@ -2350,6 +2541,769 @@ print("OK:" + mode)
         self.assertTrue(marker.is_file(), "detached child process should survive handle detach and finish")
         self.assertEqual(marker.read_text(encoding="utf-8"), "ok")
         gc.collect()
+
+    def test_vxace_live_route_contract_errors_and_cleanup(self) -> None:
+        from jizai_rpg.vxace_live import VxAceLiveError
+
+        # 1. 未打开 VX Ace 工作区时 -> 400 vxace_not_open（不触碰进程发现器）
+        code, payload = self.api("/api/rpg/vxace/live")
+        self.assertEqual(code, 400, payload)
+        self.assertEqual(payload, {"error": "vxace_not_open"})
+        self.assertEqual(self.live_finder_calls, 0)
+
+        # 打开工作区（只读令牌与管理员都应可调 GET /api/rpg/vxace/live）
+        self.assertEqual(
+            self.api("/api/rpg/vxace/open", "POST", {"game_dir": str(self.game_dir)})[0],
+            200,
+        )
+
+        # 2. 省略 pid + 单个进程 -> 200 自动选中、默认 include_route=False，且 with 释放句柄
+        code, live_auto = self.api("/api/rpg/vxace/live")
+        self.assertEqual(code, 200, live_auto)
+        self.assertEqual(live_auto["pid"], 3456)
+        self.assertEqual(live_auto["map"]["map_id"], 1)
+        self.assertEqual(live_auto["player"]["source"], "live_player_memory")
+        self.assertIsNone(live_auto["route"])
+        self.assertEqual(self.live_finder_calls, 1)
+        probe0 = self.created_live_probes[-1]
+        self.assertTrue(probe0.entered and probe0.closed)
+        self.assertEqual(probe0.exit_count, 1)
+        self.assertEqual(probe0.game_dir, self.game_dir.resolve())
+        self.assertEqual(probe0.calls, [(False, None)])
+
+        # 3. 显式 pid + include_route=true + goal=5,8（跳过 process_finder）
+        finder_before = self.live_finder_calls
+        code, live_route = self.api(
+            "/api/rpg/vxace/live?pid=8899&include_route=true&goal=5,8",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, live_route)
+        self.assertEqual(self.live_finder_calls, finder_before)
+        self.assertEqual(live_route["pid"], 8899)
+        self.assertEqual(live_route["route"]["goal"], [5, 8])
+        probe1 = self.created_live_probes[-1]
+        self.assertEqual(probe1.pid, 8899)
+        self.assertEqual(probe1.calls, [(True, (5, 8))])
+        self.assertTrue(probe1.closed)
+
+        # 4. 0 个进程 -> 404 vxace_process_not_found；多个进程 -> 409 multiple_vxace_processes
+        self.live_processes = []
+        code, err = self.api("/api/rpg/vxace/live")
+        self.assertEqual((code, err), (404, {"error": "vxace_process_not_found"}))
+
+        self.live_processes = [
+            {"pid": 1111, "name": "Game.exe", "exe_path": ""},
+            {"pid": 2222, "name": "Game.exe", "exe_path": ""},
+        ]
+        code, err = self.api("/api/rpg/vxace/live")
+        self.assertEqual((code, err), (409, {"error": "multiple_vxace_processes"}))
+        self.live_processes = [{"pid": 3456, "name": "Game.exe", "exe_path": ""}]
+
+        # 5. 非法 pid / include_route / goal -> 400
+        for bad_pid in ("0", "-1", "abc", "4294967296", "99999999999", "1.5", "%2B12", "%20"):
+            code, err = self.api(f"/api/rpg/vxace/live?pid={bad_pid}")
+            self.assertEqual((code, err), (400, {"error": "invalid_pid"}), bad_pid)
+        code, err = self.api("/api/rpg/vxace/live?pid=1&pid=2")
+        self.assertEqual((code, err), (400, {"error": "invalid_pid"}))
+
+        for bad_route in ("maybe", "2", "truthy"):
+            code, err = self.api(f"/api/rpg/vxace/live?include_route={bad_route}")
+            self.assertEqual((code, err), (400, {"error": "invalid_include_route"}), bad_route)
+
+        for bad_goal in ("-1,2", "1,-2", "abc", "1", "1,2,3", "1,%202", "1.5,2", "%20"):
+            code, err = self.api(f"/api/rpg/vxace/live?goal={bad_goal}")
+            self.assertEqual((code, err), (400, {"error": "invalid_goal"}), bad_goal)
+        code, err = self.api("/api/rpg/vxace/live?goal=1,2&goal=3,4")
+        self.assertEqual((code, err), (400, {"error": "invalid_goal"}))
+
+        # 6. VxAceLiveError / 缺 jizaihou / 权限不足 -> 503 vxace_live_unavailable（零敏感泄漏且释放句柄）
+        for exc in (
+            VxAceLiveError("secret C:\\Users\\hidden\\Game.exe failed"),
+            ModuleNotFoundError("No module named 'jizaihou'"),
+            PermissionError("OpenProcess ACCESS_DENIED"),
+        ):
+            self.live_finder_error = exc
+            code, err = self.api("/api/rpg/vxace/live")
+            self.assertEqual((code, err), (503, {"error": "vxace_live_unavailable"}))
+            self.assertNotIn("secret", json.dumps(err))
+            self.assertNotIn("Game.exe", json.dumps(err))
+        self.live_finder_error = None
+
+        self.live_probe_error = VxAceLiveError("attach failed at C:\\secret\\path")
+        code, err = self.api("/api/rpg/vxace/live?pid=3456")
+        self.assertEqual((code, err), (503, {"error": "vxace_live_unavailable"}))
+        self.live_probe_error = None
+
+        self.live_overview_error = VxAceLiveError("scan failed at 0x12345678")
+        code, err = self.api("/api/rpg/vxace/live?pid=3456")
+        self.assertEqual((code, err), (503, {"error": "vxace_live_unavailable"}))
+        self.assertTrue(self.created_live_probes[-1].closed)
+        self.live_overview_error = None
+
+        # 7. _redact 响应脱敏验证
+        self.live_overview_override = {
+            "engine": "vxace",
+            "mode": "live_native",
+            "pid": 3456,
+            "token": "super-secret-value",
+            "map": {"found": True, "map_id": 1, "map_name": "伊利亚斯维尔"},
+        }
+        code, redacted = self.api("/api/rpg/vxace/live?pid=3456")
+        self.assertEqual(code, 200, redacted)
+        self.assertNotIn("super-secret-value", json.dumps(redacted))
+        self.live_overview_override = None
+
+        # 8. 停机后通过残留引用直接调 handle_vxace_live -> 503 rpg_studio_stopped
+        retained_live = self.ui._routes[("GET", "/api/rpg/vxace/live")][1]
+        self.ui.stop()
+        with self.assertRaises(HttpJsonError) as ctx:
+            retained_live(SimpleNamespace(token_role="admin", headers=Message(), path="/api/rpg/vxace/live"))
+        self.assertEqual((ctx.exception.status, ctx.exception.error), (503, "rpg_studio_stopped"))
+
+    # ------------------------------------------------------------------
+    # 9. 存档自动备份 4 条路由：状态/配置持久化/隔离/立即快照/安全恢复/停机重入
+    # ------------------------------------------------------------------
+
+    def test_auto_backup_routes_vxace_and_mvmz_lifecycle_audit_and_guards(self) -> None:
+        from urllib.parse import quote
+
+        cfg_file = self.engine.kernel.home / "rpg_auto_backup.json"
+        backups_base = self.engine.kernel.home / "rpg_auto_backups"
+
+        # 1. 默认关闭态：只读查询 0 写盘、0 线程、不生成配置文件和目录
+        code, st0 = self.api("/api/rpg/backup/auto/status")
+        self.assertEqual(code, 200, st0)
+        self.assertFalse(st0["enabled"])
+        self.assertFalse(st0["watcher_running"])
+        self.assertIsNone(st0["game_dir"])
+        self.assertEqual(st0["snapshots"], [])
+        self.assertFalse(cfg_file.exists())
+        self.assertFalse(backups_base.exists())
+
+        # 查询 VX Ace 与 MZ 目录状态（不写盘，且不污染 rpg_library.json）
+        code, st_vx = self.api(f"/api/rpg/backup/auto/status?game_dir={quote(str(self.game_dir))}")
+        self.assertEqual(code, 200, st_vx)
+        self.assertEqual(st_vx["engine"], "vxace")
+        self.assertFalse(st_vx["enabled"])
+        self.assertFalse(st_vx["configured"])
+        self.assertEqual(st_vx["save_count"], 2)
+        self.assertTrue(Path(st_vx["backup_root"]).resolve().is_relative_to(backups_base.resolve()))
+        self.assertFalse(Path(st_vx["backup_root"]).resolve().is_relative_to(self.game_dir.resolve()))
+        self.assertFalse(cfg_file.exists())
+        self.assertFalse(backups_base.exists())
+
+        # 2. 参数与安全门禁（UNC、不存在、不支持目录、越界策略、bool 冒充 int、未知字段）
+        with patch.object(Path, "resolve", side_effect=AssertionError("must not resolve UNC")):
+            code, err = self.api(
+                "/api/rpg/backup/auto/config",
+                "POST",
+                {"game_dir": r"\\attacker.invalid\share\game", "enabled": True},
+            )
+            self.assertEqual((code, err), (400, {"error": "invalid_game_dir"}))
+
+        code, err = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.root / "missing_game"), "enabled": True},
+        )
+        self.assertEqual((code, err), (404, {"error": "game_dir_not_found"}))
+
+        code, err = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.unknown_dir), "enabled": True},
+        )
+        self.assertEqual((code, err), (400, {"error": "unsupported_game_dir"}))
+
+        for bad_body in (
+            {"game_dir": str(self.game_dir), "unknown_flag": 1},
+            {"game_dir": str(self.game_dir), "interval_sec": 0.5},
+            {"game_dir": str(self.game_dir), "max_snapshots": True},
+            {"game_dir": str(self.game_dir), "max_total_mb": 4},
+            {"game_dir": str(self.game_dir), "enabled": "yes"},
+            {"game_dir": str(self.game_dir), "enabled": True, "policy": {"enabled": False}},
+        ):
+            code, err = self.api("/api/rpg/backup/auto/config", "POST", bad_body)
+            self.assertEqual(code, 400, (bad_body, err))
+
+        # 3. 管理员写入 VX Ace 配置（先保持 enabled=False，不启后台线程，仅写独立 rpg_auto_backup.json）
+        self.assertEqual(self.api("/api/rpg/detect", "POST", {"game_dir": str(self.game_dir)})[0], 200)
+        code, cfg_vx = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {
+                "game_dir": str(self.game_dir),
+                "enabled": False,
+                "interval_sec": 2.0,
+                "max_snapshots": 10,
+                "max_total_mb": 64,
+                "include_autosave": True,
+                "include_system_save": False,
+            },
+        )
+        self.assertEqual(code, 200, cfg_vx)
+        self.assertTrue(cfg_vx["ok"])
+        self.assertTrue(cfg_vx["persisted"])
+        self.assertFalse(cfg_vx["enabled"])
+        self.assertFalse(cfg_vx["watcher_running"])
+        self.assertTrue(cfg_file.is_file())
+
+        # 严守 rpg_library.json 6 字段白名单零污染
+        lib_data = json.loads((self.engine.kernel.home / "rpg_library.json").read_text(encoding="utf-8"))
+        for rec in lib_data["items"]:
+            self.assertEqual(
+                set(rec.keys()),
+                {"game_dir", "engine", "title", "exe_name", "last_port", "last_opened"},
+            )
+
+        # 4. 立即快照（VX Ace + 去重 + 外部隔离目录，绝不触碰 Save/_versions/）
+        code, run1 = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.game_dir)})
+        self.assertEqual(code, 200, run1)
+        self.assertEqual(run1["created_count"], 2)
+        self.assertEqual(run1["skipped_unchanged"], 0)
+        self.assertFalse((self.game_dir / "_versions").exists())
+        self.assertFalse((self.game_dir / "Save" / "_versions").exists())
+
+        save01_snap = next(s for s in run1["created"] if s["save_name"] == "Save01.rvdata2")
+        code, run2 = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.game_dir)})
+        self.assertEqual(code, 200, run2)
+        self.assertEqual(run2["created_count"], 0)
+        self.assertEqual(run2["skipped_unchanged"], 2)
+
+        # 5. 开启后台守护（enabled=True）自动捕获存档变动，随后关闭回收线程
+        code, en_res = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.game_dir), "enabled": True, "interval_sec": 1.0},
+        )
+        self.assertEqual(code, 200, en_res)
+        self.assertTrue(en_res["enabled"])
+        self.assertTrue(en_res["watcher_running"])
+
+        # 修改 Save01.rvdata2 内容（合法 Marshal 4.8），等待守护线程自动捕获第 3 份快照
+        save01_path = self.game_dir / "Save" / "Save01.rvdata2"
+        save01_orig = save01_path.read_bytes()
+        save01_modified = _build_rgss3_standard_save_bytes(gold=88888, map_id=1, x=10, y=15)
+        save01_path.write_bytes(save01_modified)
+
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            _, st_poll = self.api(f"/api/rpg/backup/auto/status?game_dir={quote(str(self.game_dir))}")
+            if st_poll["snapshot_count"] >= 3:
+                break
+            time.sleep(0.1)
+        self.assertGreaterEqual(st_poll["snapshot_count"], 3, st_poll)
+
+        # 关闭自动备份 -> 守护线程立即停止回收
+        code, dis_res = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.game_dir), "enabled": False},
+        )
+        self.assertEqual(code, 200, dis_res)
+        self.assertFalse(dis_res["enabled"])
+        self.assertFalse(dis_res["watcher_running"])
+
+        # 6. 安全恢复 VX Ace（409 防串仓 + dry_run 预检 + 实写留 pre_restore + 损坏/缺失拦截）
+        vx_arm = self.arm_headers(scope="vxace")
+        code, err409 = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.game_dir),
+                "expected_game_dir": str(self.mz_dir),
+                "snapshot_id": save01_snap["snapshot_id"],
+                "dry_run": True,
+            },
+            headers=vx_arm,
+        )
+        self.assertEqual((code, err409), (409, {"error": "workspace_mismatch"}))
+
+        code, err404 = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.game_dir),
+                "expected_game_dir": str(self.game_dir),
+                "snapshot_id": "20990101_000000_missing",
+                "dry_run": True,
+            },
+            headers=vx_arm,
+        )
+        self.assertEqual((code, err404), (404, {"error": "snapshot_not_found"}))
+
+        code, dry_rst = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.game_dir),
+                "expected_game_dir": str(self.game_dir),
+                "snapshot_id": save01_snap["snapshot_id"],
+                "dry_run": True,
+            },
+            headers=vx_arm,
+        )
+        self.assertEqual(code, 200, dry_rst)
+        self.assertTrue(dry_rst["dry_run"])
+        self.assertFalse(dry_rst["restored"])
+        self.assertEqual(save01_path.read_bytes(), save01_modified)
+
+        code, real_rst = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.game_dir),
+                "expected_game_dir": str(self.game_dir),
+                "snapshot_id": save01_snap["snapshot_id"],
+                "dry_run": False,
+            },
+            headers=vx_arm,
+        )
+        self.assertEqual(code, 200, real_rst)
+        self.assertTrue(real_rst["restored"])
+        self.assertIsNotNone(real_rst["pre_restore_snapshot_id"])
+        self.assertEqual(save01_path.read_bytes(), save01_orig)
+
+        # 7. MZ 立即快照 + 篡改检测 400 sha256_mismatch + 正常恢复
+        mz_save = self.mz_dir / "save" / "file1.rmmzsave"
+        mz_orig = mz_save.read_bytes()
+        code, mz_run = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.mz_dir)})
+        self.assertEqual(code, 200, mz_run)
+        mz_snap = next(s for s in mz_run["created"] if s["save_name"] == "file1.rmmzsave")
+        mz_save.write_bytes(b"MUTATED_MZ_SAVE")
+
+        mz_arm = self.arm_headers(scope="mvmz")
+        code, mz_rst = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.mz_dir),
+                "expected_game_dir": str(self.mz_dir),
+                "snapshot_id": mz_snap["snapshot_id"],
+                "dry_run": False,
+            },
+            headers=mz_arm,
+        )
+        self.assertEqual(code, 200, mz_rst)
+        self.assertTrue(mz_rst["restored"])
+        self.assertEqual(mz_save.read_bytes(), mz_orig)
+
+        # 篡改快照载荷触发 sha256_mismatch
+        mz_payload = (
+            Path(mz_run["backup_root"]) / "snapshots" / mz_snap["snapshot_id"] / "file1.rmmzsave"
+        )
+        mz_payload.write_bytes(b"CORRUPTED_BYTES")
+        code, corrupt_err = self.api(
+            "/api/rpg/backup/auto/restore",
+            "POST",
+            {
+                "game_dir": str(self.mz_dir),
+                "expected_game_dir": str(self.mz_dir),
+                "snapshot_id": mz_snap["snapshot_id"],
+                "dry_run": True,
+            },
+            headers=mz_arm,
+        )
+        self.assertEqual((code, corrupt_err), (400, {"error": "sha256_mismatch"}))
+
+        # 8. 审计链完整性核验
+        self.assertTrue(self.engine.verify_audit()["ok"])
+        ev_types = {ev["event_type"] for ev in self.engine.kernel.storage.list_audit_events()}
+        self.assertTrue(
+            {"rpg_backup_auto_config", "rpg_backup_auto_run", "rpg_backup_auto_restore"}.issubset(
+                ev_types
+            )
+        )
+
+        # 9. 损坏 rpg_auto_backup.json 保护：禁止覆盖原文件，返回 503 auto_backup_config_load_failed
+        self.ui.unregister_plugin(PLUGIN_NAME)
+        cfg_file.write_bytes(b"{corrupt-auto-backup-json")
+        register_rpg_plugin(
+            self.ui,
+            cdp_eval_factory=self.cdp_factory,
+            process_launcher=self.process_launcher,
+            vxace_live_probe_factory=self.live_probe_factory,
+            vxace_process_finder=self.live_process_finder,
+        )
+        code, st_bad = self.api("/api/rpg/backup/auto/status")
+        self.assertEqual(code, 200, st_bad)
+        self.assertTrue(st_bad["config_load_failed"])
+        code, err_503 = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.game_dir), "enabled": False},
+        )
+        self.assertEqual((code, err_503), (503, {"error": "auto_backup_config_load_failed"}))
+        self.assertEqual(cfg_file.read_bytes(), b"{corrupt-auto-backup-json")
+
+    def test_auto_backup_stop_hook_retries_failed_watcher_stop_and_rejects_retained(self) -> None:
+        from jizai_rpg.save_backup import SaveBackupWatcher
+
+        self.ui.unregister_plugin(PLUGIN_NAME)
+        with patch.object(self.ui, "register_stop_hook", wraps=self.ui.register_stop_hook) as reg:
+            register_rpg_plugin(
+                self.ui,
+                cdp_eval_factory=self.cdp_factory,
+                process_launcher=self.process_launcher,
+                vxace_live_probe_factory=self.live_probe_factory,
+                vxace_process_finder=self.live_process_finder,
+            )
+            stop_cb = reg.call_args.args[0]
+
+        code, en = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.game_dir), "enabled": True, "interval_sec": 2.0},
+        )
+        self.assertEqual(code, 200, en)
+        self.assertTrue(en["watcher_running"])
+
+        retained = {
+            path: self.ui._routes[(method, path)][1]
+            for method, path in (
+                ("GET", "/api/rpg/backup/auto/status"),
+                ("POST", "/api/rpg/backup/auto/config"),
+                ("POST", "/api/rpg/backup/auto/run"),
+                ("POST", "/api/rpg/backup/auto/restore"),
+            )
+        }
+
+        orig_stop = SaveBackupWatcher.stop
+        call_count = 0
+
+        def _flaky_stop(watcher_self: SaveBackupWatcher, *, timeout: float = 5.0) -> None:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise RuntimeError("transient watcher stop failure")
+            orig_stop(watcher_self, timeout=timeout)
+
+        with patch.object(SaveBackupWatcher, "stop", autospec=True, side_effect=_flaky_stop):
+            with self.assertLogs("jizai_rpg.workbench_plugin", level="ERROR"):
+                stop_cb()
+            self.assertEqual(call_count, 1)
+            # 第二次重试成功真正停止线程，第三次幂等不再调用
+            stop_cb()
+            self.assertEqual(call_count, 2)
+            stop_cb()
+            self.assertEqual(call_count, 2)
+
+        # 停机后通过残留引用调用 4 条新路由均返 503 rpg_studio_stopped
+        for path, handler in retained.items():
+            raw = b"{}"
+            hdrs = Message()
+            hdrs["Content-Length"] = str(len(raw))
+            req = SimpleNamespace(
+                token_role="admin",
+                headers=hdrs,
+                rfile=io.BytesIO(raw),
+                path=path,
+            )
+            with self.assertRaises(HttpJsonError) as ctx:
+                handler(req)
+            self.assertEqual((ctx.exception.status, ctx.exception.error), (503, "rpg_studio_stopped"), path)
+
+    # ------------------------------------------------------------------
+    # 10. 第二波新增 4 条只读路由（map/routes, scout, doctor, backup/auto/diff）与启动联动守护
+    # ------------------------------------------------------------------
+
+    def test_vxace_map_routes_scout_doctor_and_auto_diff_routes(self) -> None:
+        from urllib.parse import quote
+
+        try:
+            from test_cli_e2e import _build_synthetic_map_files
+        except ImportError:
+            from tests.test_cli_e2e import _build_synthetic_map_files
+        from jizai_rpg.vxace_doctor import VxAceDoctorError
+
+        _build_synthetic_map_files(self.game_dir / "Data")
+        # 故意写入损坏的 CommonEvents.rvdata2，验证 GET /api/rpg/vxace/scout 默认绝不读取它
+        (self.game_dir / "Data" / "CommonEvents.rvdata2").write_bytes(b"NOT_MARSHAL_SHOULD_NOT_BE_READ")
+
+        q_game = quote(str(self.game_dir))
+
+        # 1. GET /api/rpg/vxace/map/routes：只读可调、传送与目标路线、异常码与 UNC 拦截
+        code, routes_all = self.api(
+            f"/api/rpg/vxace/map/routes?game_dir={q_game}&map_id=1&x=1&y=1&max_routes=8",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, routes_all)
+        self.assertTrue(routes_all["ok"])
+        self.assertEqual(routes_all["map_id"], 1)
+        self.assertEqual(routes_all["transfers_total"], 1)
+        self.assertTrue(routes_all["transfers"][0]["reachable"])
+        self.assertEqual(routes_all["transfers"][0]["steps"], 5)
+
+        code, route_xy = self.api(
+            f"/api/rpg/vxace/map/routes?game_dir={q_game}&map_id=1&x=1&y=1&to_x=4&to_y=1",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, route_xy)
+        self.assertTrue(route_xy["reachable"])
+        self.assertEqual(route_xy["steps"], 5)
+
+        code, route_ev = self.api(
+            f"/api/rpg/vxace/map/routes?game_dir={q_game}&map_id=1&x=1&y=1&to_event_id=2",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, route_ev)
+        self.assertTrue(route_ev["reachable"])
+        self.assertEqual(route_ev["target_event"]["event_id"], 2)
+        self.assertEqual(route_ev["target_event"]["name"], "补给宝箱")
+
+        code, err_ev = self.api(
+            f"/api/rpg/vxace/map/routes?game_dir={q_game}&map_id=1&x=1&y=1&to_event_id=999",
+        )
+        self.assertEqual((code, err_ev), (404, {"error": "event_not_found"}))
+
+        for bad_q, expected_err in (
+            (f"game_dir={q_game}&x=1&y=1", "invalid_map_id"),
+            (f"game_dir={q_game}&map_id=0&x=1&y=1", "invalid_map_id"),
+            (f"game_dir={q_game}&map_id=1&x=1", "invalid_coord"),
+            (f"game_dir={q_game}&map_id=1&x=1&y=1&to_x=4", "invalid_goal"),
+            (f"game_dir={q_game}&map_id=1&x=1&y=1&to_x=4&to_y=1&to_event_id=1", "invalid_goal"),
+            (f"game_dir={q_game}&map_id=1&x=1&y=1&max_routes=65", "invalid_max_routes"),
+        ):
+            code, err = self.api(f"/api/rpg/vxace/map/routes?{bad_q}")
+            self.assertEqual((code, err), (400, {"error": expected_err}), bad_q)
+
+        # 2. GET /api/rpg/vxace/scout：只读可调、不读 CommonEvents、范围拦截
+        code, scout_res = self.api(
+            f"/api/rpg/vxace/scout?game_dir={q_game}&map_id=1&depth=1&max_maps=10&query={quote('宝箱')}&save_name=auto&x=1&y=1",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, scout_res)
+        self.assertTrue(scout_res["ok"])
+        self.assertEqual(scout_res["matched_events_count"], 1)
+        self.assertEqual(scout_res["common_events"], [])
+        self.assertTrue(scout_res["maps"][0]["events"][0]["route"]["reachable"])
+
+        for bad_q, expected_err in (
+            (f"game_dir={q_game}&map_id=1&depth=4", "invalid_depth"),
+            (f"game_dir={q_game}&map_id=1&max_maps=25", "invalid_max_maps"),
+            (f"game_dir={q_game}&map_id=1&max_maps=0", "invalid_max_maps"),
+            (f"game_dir={q_game}&map_id=1&x=1", "invalid_coord"),
+        ):
+            code, err = self.api(f"/api/rpg/vxace/scout?{bad_q}")
+            self.assertEqual((code, err), (400, {"error": expected_err}), bad_q)
+
+        # 3. GET /api/rpg/vxace/doctor：真实离线调用 + 可注入探针 + _redact 脱敏 + 错误码映射
+        code, doc_real = self.api(
+            f"/api/rpg/vxace/doctor?game_dir={q_game}&save_name=Save01.rvdata2&include_live=0",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, doc_real)
+        self.assertTrue(doc_real["ok"])
+        self.assertIn(doc_real["summary_level"], ("ok", "warn", "critical"))
+        self.assertTrue(doc_real["live"]["skipped"])
+        self.assertEqual(self.doctor_calls[-1][1:], ("Save01.rvdata2", False))
+
+        self.doctor_override = {
+            "ok": True,
+            "summary_level": "warn",
+            "token": "should-be-redacted-secret",
+            "findings_count": {"critical": 0, "warn": 1, "info": 0},
+            "findings": [],
+        }
+        code, doc_redacted = self.api(f"/api/rpg/vxace/doctor?game_dir={q_game}&include_live=1")
+        self.assertEqual(code, 200, doc_redacted)
+        self.assertNotIn("should-be-redacted-secret", json.dumps(doc_redacted))
+        self.doctor_override = None
+
+        self.doctor_error = VxAceDoctorError("probe failed", code="process_probe_error")
+        self.assertEqual(
+            self.api(f"/api/rpg/vxace/doctor?game_dir={q_game}"),
+            (503, {"error": "process_probe_error"}),
+        )
+        self.doctor_error = VxAceDoctorError("missing save", code="file_not_found")
+        self.assertEqual(
+            self.api(f"/api/rpg/vxace/doctor?game_dir={q_game}"),
+            (404, {"error": "file_not_found"}),
+        )
+        self.doctor_error = VxAceDoctorError("bad pe", code="invalid_pe")
+        self.assertEqual(
+            self.api(f"/api/rpg/vxace/doctor?game_dir={q_game}"),
+            (400, {"error": "invalid_pe"}),
+        )
+        self.doctor_error = None
+
+        # 4. GET /api/rpg/backup/auto/diff：VX Ace 语义差（对比当前 + 对比快照）+ MZ 元信息差 + 异常码
+        code, run_a = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.game_dir)})
+        self.assertEqual(code, 200, run_a)
+        snap_a = next(s["snapshot_id"] for s in run_a["created"] if s["save_name"] == "Save01.rvdata2")
+
+        save01_path = self.game_dir / "Save" / "Save01.rvdata2"
+        save01_path.write_bytes(_build_rgss3_standard_save_bytes(gold=9999, map_id=12, x=3, y=4))
+
+        # 只读令牌对比快照 A vs 当前存档
+        code, diff_cur = self.api(
+            f"/api/rpg/backup/auto/diff?game_dir={q_game}&snapshot_id_a={snap_a}",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, diff_cur)
+        self.assertEqual(diff_cur["mode"], "snapshot_vs_current")
+        self.assertTrue(diff_cur["semantic_available"])
+        self.assertEqual(diff_cur["gold_delta"], 8799)
+        self.assertTrue(diff_cur["location"]["changed"])
+
+        # 再拍一份快照 B，对比 A vs B
+        code, run_b = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.game_dir)})
+        self.assertEqual(code, 200, run_b)
+        snap_b = next(s["snapshot_id"] for s in run_b["created"] if s["save_name"] == "Save01.rvdata2")
+        code, diff_ab = self.api(
+            f"/api/rpg/backup/auto/diff?game_dir={q_game}&snapshot_id_a={snap_a}&snapshot_id_b={snap_b}&max_changes=50",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, diff_ab)
+        self.assertEqual(diff_ab["mode"], "snapshot_vs_snapshot")
+        self.assertEqual(diff_ab["gold_delta"], 8799)
+
+        # MZ 快照元信息差
+        code, mz_run = self.api("/api/rpg/backup/auto/run", "POST", {"game_dir": str(self.mz_dir)})
+        self.assertEqual(code, 200, mz_run)
+        mz_snap = next(s["snapshot_id"] for s in mz_run["created"] if s["save_name"] == "file1.rmmzsave")
+        (self.mz_dir / "save" / "file1.rmmzsave").write_text("save1_changed_longer", encoding="utf-8")
+        code, mz_diff = self.api(
+            f"/api/rpg/backup/auto/diff?game_dir={quote(str(self.mz_dir))}&snapshot_id_a={mz_snap}",
+            token=self.READER_TOKEN,
+        )
+        self.assertEqual(code, 200, mz_diff)
+        self.assertFalse(mz_diff["semantic_available"])
+        self.assertFalse(mz_diff["same_bytes"])
+        self.assertGreater(mz_diff["size_delta"], 0)
+
+        # 异常参数与不存在快照
+        self.assertEqual(
+            self.api(f"/api/rpg/backup/auto/diff?game_dir={q_game}"),
+            (400, {"error": "invalid_snapshot_id"}),
+        )
+        self.assertEqual(
+            self.api(f"/api/rpg/backup/auto/diff?game_dir={q_game}&snapshot_id_a=20990101_missing"),
+            (404, {"error": "snapshot_not_found"}),
+        )
+        self.assertEqual(
+            self.api(f"/api/rpg/backup/auto/diff?game_dir={q_game}&snapshot_id_a={snap_a}&max_changes=0"),
+            (400, {"error": "invalid_max_changes"}),
+        )
+
+        # 5. UNC 路径必须在调用 Path.resolve() 前拦截
+        unc_q = quote(r"\\attacker.invalid\share\game")
+        with patch.object(Path, "resolve", side_effect=AssertionError("Path.resolve must not run on UNC")):
+            for path in (
+                f"/api/rpg/vxace/map/routes?game_dir={unc_q}&map_id=1&x=1&y=1",
+                f"/api/rpg/vxace/scout?game_dir={unc_q}&map_id=1",
+                f"/api/rpg/vxace/doctor?game_dir={unc_q}&include_live=0",
+                f"/api/rpg/backup/auto/diff?game_dir={unc_q}&snapshot_id_a={snap_a}",
+            ):
+                code, err = self.api(path)
+                self.assertEqual((code, err), (400, {"error": "invalid_game_dir"}), path)
+
+        # 6. 停机后通过残留引用调用 4 条新路由全部返回 503 rpg_studio_stopped
+        retained = {
+            path: self.ui._routes[("GET", path)][1]
+            for path in (
+                "/api/rpg/vxace/map/routes",
+                "/api/rpg/vxace/scout",
+                "/api/rpg/vxace/doctor",
+                "/api/rpg/backup/auto/diff",
+            )
+        }
+        self.ui.stop()
+        for path, handler in retained.items():
+            req = SimpleNamespace(token_role="admin", headers=Message(), path=path)
+            with self.assertRaises(HttpJsonError) as ctx:
+                handler(req)
+            self.assertEqual((ctx.exception.status, ctx.exception.error), (503, "rpg_studio_stopped"), path)
+
+    def test_mvmz_launch_activates_auto_backup_watcher_only_when_enabled(self) -> None:
+        from urllib.parse import quote
+
+        cfg_file = self.engine.kernel.home / "rpg_auto_backup.json"
+        backups_base = self.engine.kernel.home / "rpg_auto_backups"
+        mvmz_headers = self.arm_headers(scope="mvmz")
+
+        # 1. 未启用自动备份时启动：auto_backup_watching=False、0 写盘、0 线程
+        code, res0 = self.api(
+            "/api/rpg/mvmz/launch",
+            "POST",
+            {"game_dir": str(self.mz_dir), "port": 19270, "dry_run": False},
+            headers=mvmz_headers,
+        )
+        self.assertEqual(code, 200, res0)
+        self.assertTrue(res0["launched"])
+        self.assertIs(res0["auto_backup_watching"], False)
+        self.assertFalse(cfg_file.exists())
+        self.assertFalse(backups_base.exists())
+
+        # 2. 在 <home>/rpg_auto_backup.json 中将 MZ 游戏配置为 enabled=False -> 依然不启动守护
+        code, cfg_off = self.api(
+            "/api/rpg/backup/auto/config",
+            "POST",
+            {"game_dir": str(self.mz_dir), "enabled": False, "interval_sec": 2.0},
+        )
+        self.assertEqual(code, 200, cfg_off)
+        code, res_off = self.api(
+            "/api/rpg/mvmz/launch",
+            "POST",
+            {"game_dir": str(self.mz_dir), "port": 19271, "dry_run": False},
+            headers=mvmz_headers,
+        )
+        self.assertEqual(code, 200, res_off)
+        self.assertIs(res_off["auto_backup_watching"], False)
+        _, st_off = self.api(f"/api/rpg/backup/auto/status?game_dir={quote(str(self.mz_dir))}")
+        self.assertFalse(st_off["watcher_running"])
+
+        # 3. 模拟外部写入 <home>/rpg_auto_backup.json 开启 enabled=True（当前 watcher 未运行）
+        resolved_mz = str(self.mz_dir.resolve())
+        cfg_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "games": {
+                        resolved_mz: {
+                            "game_dir": resolved_mz,
+                            "policy": {
+                                "enabled": True,
+                                "interval_sec": 2.0,
+                                "max_snapshots": 10,
+                                "max_total_mb": 64,
+                                "include_autosave": True,
+                                "include_system_save": False,
+                            },
+                            "updated_at": "2026-12-25T00:00:00Z",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        # dry_run=True 不触发启动守护
+        code, res_dry = self.api(
+            "/api/rpg/mvmz/launch",
+            "POST",
+            {"game_dir": str(self.mz_dir), "port": 19272, "dry_run": True},
+            headers=mvmz_headers,
+        )
+        self.assertEqual(code, 200, res_dry)
+        self.assertIs(res_dry["auto_backup_watching"], False)
+
+        # dry_run=False 成功拉起游戏后自动激活 SaveBackupWatcher 并返回 auto_backup_watching=True
+        code, res_on = self.api(
+            "/api/rpg/mvmz/launch",
+            "POST",
+            {"game_dir": str(self.mz_dir), "port": 19273, "dry_run": False},
+            headers=mvmz_headers,
+        )
+        self.assertEqual(code, 200, res_on)
+        self.assertTrue(res_on["launched"])
+        self.assertIs(res_on["auto_backup_watching"], True)
+
+        code, st_on = self.api(f"/api/rpg/backup/auto/status?game_dir={quote(str(self.mz_dir))}")
+        self.assertEqual(code, 200, st_on)
+        self.assertTrue(st_on["watcher_running"])
+        self.assertTrue(st_on["enabled"])
 
 
 if __name__ == "__main__":

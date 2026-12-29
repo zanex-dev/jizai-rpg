@@ -51,8 +51,17 @@ OPTIONAL_CAPABILITY_API_PATHS: frozenset[str] = frozenset(
         "/api/rpg/detect",
         "/api/rpg/vxace/backups",
         "/api/rpg/vxace/restore",
+        "/api/rpg/vxace/live",
+        "/api/rpg/vxace/map/routes",
+        "/api/rpg/vxace/scout",
+        "/api/rpg/vxace/doctor",
         "/api/rpg/mvmz/scan",
         "/api/rpg/mvmz/launch",
+        "/api/rpg/backup/auto/status",
+        "/api/rpg/backup/auto/config",
+        "/api/rpg/backup/auto/run",
+        "/api/rpg/backup/auto/restore",
+        "/api/rpg/backup/auto/diff",
     }
 )
 
@@ -1599,6 +1608,842 @@ console.log('REDTEAM_R2_FRONTEND_REGRESSIONS_OK');
             f"Redteam R2 frontend regressions failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
         )
         self.assertIn("REDTEAM_R2_FRONTEND_REGRESSIONS_OK", proc.stdout)
+
+    def test_auto_backup_ui_vxace_and_mvmz_controls_arming_and_cleanup(self) -> None:
+        """验证严格 CSP 下的存档自动备份面板：能力探测、VX Ace/MV-MZ 双支持、安全锁恢复、中文错误与卸载清理。"""
+        script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const jsUrl = pathToFileURL(process.argv[2]).href;
+
+class MockClassList {
+  constructor(owner) { this._owner = owner; this._set = new Set(); }
+  add(...names) { for (const n of names) if (n) this._set.add(n); this._sync(); }
+  remove(...names) { for (const n of names) this._set.delete(n); this._sync(); }
+  contains(n) { return this._set.has(n); }
+  _sync() { this._owner._className = [...this._set].join(' '); }
+}
+
+class MockElement {
+  constructor(tag) {
+    this.tagName = tag.toLowerCase();
+    this.children = [];
+    this.attributes = new Map();
+    this._text = '';
+    this._className = '';
+    this.classList = new MockClassList(this);
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.id = '';
+    this.rel = '';
+    this.href = '';
+    this.type = '';
+    this.placeholder = '';
+    this.title = '';
+    this.onclick = null;
+    this.onchange = null;
+    this.oninput = null;
+    this.onkeydown = null;
+  }
+  get className() { return this._className; }
+  set className(val) {
+    this._className = String(val || '');
+    this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean));
+  }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+  get style() { throw new Error('CSP VIOLATION: .style accessed'); }
+  set style(_) { throw new Error('CSP VIOLATION: .style mutated'); }
+  set innerHTML(_) { throw new Error('CSP VIOLATION: innerHTML mutated'); }
+  set outerHTML(_) { throw new Error('CSP VIOLATION: outerHTML mutated'); }
+  insertAdjacentHTML() { throw new Error('CSP VIOLATION: insertAdjacentHTML called'); }
+  append(...nodes) { for (const n of nodes) if (n !== undefined && n !== null) this.children.push(n); }
+  prepend(...nodes) { this.children.unshift(...nodes.filter(n => n !== undefined && n !== null)); }
+  replaceChildren(...nodes) { this._text = ''; this.children = []; this.append(...nodes); }
+  setAttribute(k, v) {
+    assert.notEqual(String(k).toLowerCase(), 'style', 'CSP VIOLATION: setAttribute(style)');
+    this.attributes.set(k, String(v));
+  }
+  getAttribute(k) { return this.attributes.get(k) ?? null; }
+  click() {
+    if (typeof this.onclick === 'function' && !this.disabled) {
+      return this.onclick({ currentTarget: this, target: this });
+    }
+  }
+}
+
+const head = new MockElement('head');
+globalThis.document = {
+  head,
+  createElement: tag => new MockElement(tag),
+  getElementById: id => head.children.find(c => c.id === id) || null,
+};
+
+const activeIntervals = new Set();
+const activeTimeouts = new Set();
+globalThis.setInterval = fn => { const h = { fn }; activeIntervals.add(h); return h; };
+globalThis.clearInterval = h => { activeIntervals.delete(h); };
+globalThis.setTimeout = fn => { const h = { fn }; activeTimeouts.add(h); return h; };
+globalThis.clearTimeout = h => { activeTimeouts.delete(h); };
+
+const kit = {
+  emptyState(title, detail = '') {
+    const box = document.createElement('div');
+    box.className = 'jz-empty';
+    box.setAttribute('role', 'status');
+    const h3 = document.createElement('h3');
+    h3.textContent = title;
+    const p = document.createElement('p');
+    p.textContent = detail;
+    box.append(h3, p);
+    return box;
+  },
+};
+
+const allNodes = root => [root, ...root.children.flatMap(allNodes)];
+const findButton = (root, text) => allNodes(root).find(n => n.tagName === 'button' && n.textContent === text);
+const findButtonIncludes = (root, substr) => allNodes(root).find(n => n.tagName === 'button' && n.textContent.includes(substr));
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+
+const mod = await import(jsUrl);
+assert.equal(Object.keys(mod.RPG_API).length, 14, 'RPG_API must remain strictly 14 keys');
+
+// 场景 A：后端未声明自动备份能力路由 -> 不展示 MV/MZ 自动备份子页，不发自动备份请求
+{
+  const calls = [];
+  let panelSpec = null;
+  const ctx = {
+    kit,
+    manifest: {
+      auth_role: 'admin',
+      read_only: false,
+      api_routes: [{ method: 'GET', path: '/api/rpg/status' }],
+    },
+    registerPanel(_, spec) { panelSpec = spec; },
+    target: { get: () => '', onChange: () => () => {} },
+    async api(path) {
+      calls.push(path);
+      return { version: '0.1.0', vxace: { loaded: false }, mvmz: { connected: false } };
+    },
+  };
+  mod.activate(ctx);
+  const host = new MockElement('div');
+  const cleanup = panelSpec.mount(ctx, host);
+  await flush();
+  findButton(host, 'MV・MZ 实时').click();
+  findButton(host, '⚙️ 高级与开关').click();
+  await flush();
+  assert.equal(findButton(host, '存档自动备份'), undefined);
+  assert.ok(!calls.some(p => p.includes('/api/rpg/backup/auto/')));
+  cleanup();
+  assert.equal(host.children.length, 0);
+  assert.equal(activeIntervals.size, 0);
+}
+
+// 场景 B：完整自动备份能力（VX Ace + MZ 切换、配置开关、立即快照、安全锁预检/恢复、错误翻译、卸载清理）
+{
+  const calls = [];
+  const stateByDir = {
+    'C:\\VxAutoGame': {
+      engine: 'vxace',
+      policy: { enabled: false, interval_sec: 5, max_snapshots: 20, max_total_mb: 128, include_autosave: true, include_system_save: false },
+      snapshots: [],
+    },
+    'C:\\MzAutoGame': {
+      engine: 'mz',
+      policy: { enabled: false, interval_sec: 5, max_snapshots: 20, max_total_mb: 128, include_autosave: true, include_system_save: false },
+      snapshots: [],
+    },
+  };
+  let failNextRestoreWith = null;
+  let panelSpec = null;
+
+  const autoRoutes = [
+    { method: 'GET', path: '/api/rpg/status' },
+    { method: 'POST', path: '/api/rpg/arm' },
+    { method: 'POST', path: '/api/rpg/disarm' },
+    { method: 'GET', path: '/api/rpg/library' },
+    { method: 'POST', path: '/api/rpg/detect' },
+    { method: 'GET', path: '/api/rpg/vxace/backups' },
+    { method: 'POST', path: '/api/rpg/vxace/restore' },
+    { method: 'GET', path: '/api/rpg/mvmz/scan' },
+    { method: 'GET', path: '/api/rpg/backup/auto/status' },
+    { method: 'POST', path: '/api/rpg/backup/auto/config' },
+    { method: 'POST', path: '/api/rpg/backup/auto/run' },
+    { method: 'POST', path: '/api/rpg/backup/auto/restore' },
+  ];
+
+  const makeStatusResp = dir => {
+    const st = stateByDir[dir];
+    return {
+      game_dir: dir,
+      engine: st.engine,
+      supported: true,
+      save_count: 1,
+      policy: { ...st.policy },
+      enabled: st.policy.enabled,
+      watcher_running: st.policy.enabled,
+      snapshot_count: st.snapshots.length,
+      total_bytes: st.snapshots.reduce((acc, s) => acc + s.size, 0),
+      snapshots: st.snapshots.slice(),
+      items: st.snapshots.slice(),
+    };
+  };
+
+  const ctx = {
+    kit,
+    manifest: { auth_role: 'admin', read_only: false, api_routes: autoRoutes },
+    registerPanel(_, spec) { panelSpec = spec; },
+    target: { get: () => '', onChange: () => () => {} },
+    async api(path, options = {}) {
+      const url = new URL(path, 'http://127.0.0.1');
+      const body = options.body ? JSON.parse(options.body) : null;
+      const headers = options.headers || {};
+      calls.push({ method: options.method || 'GET', pathname: url.pathname, search: url.search, headers, body });
+
+      if (url.pathname === '/api/rpg/status') {
+        return { version: '0.1.0', vxace: { loaded: false }, mvmz: { connected: false } };
+      }
+      if (url.pathname === '/api/rpg/library') return { items: [] };
+      if (url.pathname === '/api/rpg/arm') return { arm_token: 'arm-auto-tok', expires_in: 900 };
+      if (url.pathname === '/api/rpg/detect') {
+        if (body.game_dir === 'C:\\MzAutoGame') {
+          return { game_dir: 'C:\\MzAutoGame', engine: 'mz', game_title: 'MZ测试', exe_name: 'Game.exe', exe_candidates: ['Game.exe'], launch_warnings: [] };
+        }
+        return { game_dir: 'C:\\VxAutoGame', engine: 'vxace', game_title: 'VX测试', save_count: 1 };
+      }
+      if (url.pathname === '/api/rpg/vxace/open') {
+        return { game_dir: 'C:\\VxAutoGame', game_title: 'VX测试', saves: [{ name: 'Save01.rvdata2', size: 1024 }] };
+      }
+      if (url.pathname === '/api/rpg/vxace/save') {
+        return { save_name: 'Save01.rvdata2', gold: 100, steps: 5, map_id: 1, map_name: '村口', player: { x: 1, y: 1, move_speed: 4, through: false }, system: {}, actors: [], inventory: { items: [], weapons: [], armors: [], formats: {} }, switches: { total: 0, on_count: 0 }, variables: { total: 0, non_zero_count: 0 } };
+      }
+      if (url.pathname === '/api/rpg/vxace/backups') return { items: [] };
+      if (url.pathname === '/api/rpg/mvmz/scan') return { ports_scanned: [9222], targets: [] };
+
+      if (url.pathname === '/api/rpg/backup/auto/status') {
+        const dir = url.searchParams.get('game_dir');
+        return makeStatusResp(dir);
+      }
+      if (url.pathname === '/api/rpg/backup/auto/config') {
+        const st = stateByDir[body.game_dir];
+        st.policy = {
+          enabled: Boolean(body.enabled),
+          interval_sec: Number(body.interval_sec),
+          max_snapshots: Number(body.max_snapshots),
+          max_total_mb: Number(body.max_total_mb),
+          include_autosave: Boolean(body.include_autosave),
+          include_system_save: Boolean(body.include_system_save),
+        };
+        return { ok: true, persisted: true, ...makeStatusResp(body.game_dir) };
+      }
+      if (url.pathname === '/api/rpg/backup/auto/run') {
+        const st = stateByDir[body.game_dir];
+        const snap = {
+          snapshot_id: `${st.engine}_snap_${st.snapshots.length + 1}`,
+          created_at: '2026-12-25T00:00:00Z',
+          reason: 'manual',
+          engine: st.engine,
+          save_name: st.engine === 'vxace' ? 'Save01.rvdata2' : 'file1.rmmzsave',
+          size: 2048,
+          sha256: 'a'.repeat(64),
+        };
+        st.snapshots.unshift(snap);
+        return { ok: true, created_count: 1, skipped_unchanged: 0, created: [snap], status: makeStatusResp(body.game_dir) };
+      }
+      if (url.pathname === '/api/rpg/backup/auto/restore') {
+        assert.equal(headers['X-Jizai-Arm'], 'arm-auto-tok');
+        assert.equal(body.expected_game_dir, body.game_dir);
+        if (failNextRestoreWith) {
+          const err = new Error(failNextRestoreWith);
+          err.code = failNextRestoreWith;
+          err.status = 400;
+          failNextRestoreWith = null;
+          throw err;
+        }
+        return {
+          ok: true,
+          restored: !body.dry_run,
+          dry_run: Boolean(body.dry_run),
+          snapshot_id: body.snapshot_id,
+          save_name: body.game_dir.includes('Mz') ? 'file1.rmmzsave' : 'Save01.rvdata2',
+          target_rel_path: body.game_dir.includes('Mz') ? 'save/file1.rmmzsave' : 'Save/Save01.rvdata2',
+          pre_restore_snapshot_id: body.dry_run ? null : '20261225_pre_restore',
+        };
+      }
+      throw new Error('Unhandled: ' + url.pathname);
+    },
+  };
+
+  mod.activate(ctx);
+  const host = new MockElement('div');
+  const cleanup = panelSpec.mount(ctx, host);
+  await flush();
+
+  // 1. 打开 VX Ace 游戏 -> 高级与开关 -> 历史备份与一键回滚
+  const dirInput = allNodes(host).find(n => n.tagName === 'input' && n.placeholder.includes('游戏文件夹'));
+  dirInput.value = 'C:\\VxAutoGame';
+  findButton(host, '自动识别并打开').click();
+  await flush();
+
+  findButton(host, '⚙️ 高级与开关').click();
+  await flush();
+  findButtonIncludes(host, '历史备份与一键回滚').click();
+  await flush();
+
+  assert.ok(calls.some(c => c.pathname === '/api/rpg/backup/auto/status' && c.search.includes('VxAutoGame')));
+
+  // 修改参数并切换自动备份开关 -> 触发 config
+  const intervalIn = allNodes(host).find(n => n.tagName === 'input' && n.getAttribute('aria-label') === '自动备份间隔秒数');
+  assert.ok(intervalIn);
+  intervalIn.value = '10';
+  findButtonIncludes(host, '启用存档自动备份').click();
+  await flush();
+  const cfgCall = calls.filter(c => c.pathname === '/api/rpg/backup/auto/config').at(-1);
+  assert.equal(cfgCall.body.enabled, true);
+  assert.equal(cfgCall.body.interval_sec, 10);
+
+  // 点击立即快照 -> 生成列表行
+  findButton(host, '立即快照').click();
+  await flush();
+  assert.ok(calls.some(c => c.pathname === '/api/rpg/backup/auto/run' && c.body.game_dir === 'C:\\VxAutoGame'));
+
+  // 未解锁安全锁时点击「预检」-> 前端拦截 0 写请求并提示解锁
+  const restoresBefore = calls.filter(c => c.pathname === '/api/rpg/backup/auto/restore').length;
+  findButton(host, '预检').click();
+  await flush();
+  assert.equal(calls.filter(c => c.pathname === '/api/rpg/backup/auto/restore').length, restoresBefore);
+
+  // 解锁安全锁 -> 预检 dry_run: true -> 恢复 dry_run: false
+  findButtonIncludes(host, '点击解锁修改').click();
+  await flush();
+  findButton(host, '预检').click();
+  await flush();
+  const dryCall = calls.filter(c => c.pathname === '/api/rpg/backup/auto/restore').at(-1);
+  assert.equal(dryCall.body.dry_run, true);
+  assert.equal(dryCall.body.snapshot_id, 'vxace_snap_1');
+
+  findButton(host, '↩️ 恢复').click();
+  await flush();
+  const realCall = calls.filter(c => c.pathname === '/api/rpg/backup/auto/restore').at(-1);
+  assert.equal(realCall.body.dry_run, false);
+  assert.equal(realCall.body.expected_game_dir, 'C:\\VxAutoGame');
+
+  // 错误码中文翻译检查（sha256_mismatch）
+  failNextRestoreWith = 'sha256_mismatch';
+  findButton(host, '预检').click();
+  await flush();
+  const alertBox = allNodes(host).find(n => n.className === 'jz-rpg-alert');
+  assert.ok(alertBox.textContent.includes('SHA-256 校验未通过'), alertBox.textContent);
+
+  // 2. 切换识别 MZ 游戏 -> 进入「存档自动备份」子页 -> 立即快照 + 恢复
+  dirInput.value = 'C:\\MzAutoGame';
+  findButton(host, '自动识别并打开').click();
+  await flush();
+  findButton(host, '⚙️ 高级与开关').click();
+  await flush();
+  const mzAutoTab = findButton(host, '存档自动备份');
+  assert.ok(mzAutoTab, 'MZ mode must show auto backup sub-tab when backend advertises route');
+  mzAutoTab.click();
+  await flush();
+  assert.ok(calls.some(c => c.pathname === '/api/rpg/backup/auto/status' && c.search.includes('MzAutoGame')));
+
+  findButton(host, '立即快照').click();
+  await flush();
+  findButton(host, '↩️ 恢复').click();
+  await flush();
+  const mzRestore = calls.filter(c => c.pathname === '/api/rpg/backup/auto/restore').at(-1);
+  assert.equal(mzRestore.body.game_dir, 'C:\\MzAutoGame');
+  assert.equal(mzRestore.body.expected_game_dir, 'C:\\MzAutoGame');
+  assert.equal(mzRestore.body.snapshot_id, 'mz_snap_1');
+
+  cleanup();
+  assert.equal(host.children.length, 0);
+  assert.equal(activeIntervals.size, 0);
+  assert.equal(activeTimeouts.size, 0);
+}
+
+// 场景 C：只读模式下自动备份面板严禁展示写按钮且禁用全部控件
+{
+  let panelSpec = null;
+  const ctx = {
+    kit,
+    manifest: {
+      auth_role: 'read_only',
+      read_only: true,
+      api_routes: [
+        { method: 'GET', path: '/api/rpg/status' },
+        { method: 'GET', path: '/api/rpg/backup/auto/status' },
+      ],
+    },
+    registerPanel(_, spec) { panelSpec = spec; },
+    target: { get: () => '', onChange: () => () => {} },
+    async api(path) {
+      if (path.startsWith('/api/rpg/status')) {
+        return { version: '0.1.0', vxace: { loaded: true, game_dir: 'C:\\RoVx', game_title: 'RO', saves: [] }, mvmz: { connected: false } };
+      }
+      if (path.startsWith('/api/rpg/backup/auto/status')) {
+        return { game_dir: 'C:\\RoVx', engine: 'vxace', supported: true, save_count: 1, policy: { enabled: false, interval_sec: 5, max_snapshots: 20, max_total_mb: 128, include_autosave: true, include_system_save: false }, enabled: false, watcher_running: false, snapshot_count: 1, total_bytes: 512, snapshots: [{ snapshot_id: 's1', created_at: '2026-12-25T00:00:00Z', reason: 'manual', save_name: 'Save01.rvdata2', size: 512, sha256: 'b'.repeat(64) }] };
+      }
+      return { items: [] };
+    },
+  };
+  mod.activate(ctx);
+  const host = new MockElement('div');
+  const cleanup = panelSpec.mount(ctx, host);
+  await flush();
+  findButton(host, '⚙️ 高级与开关').click();
+  await flush();
+  findButtonIncludes(host, '历史备份与一键回滚').click();
+  await flush();
+  assert.equal(findButton(host, '立即快照'), undefined);
+  assert.equal(findButton(host, '保存自动备份设置'), undefined);
+  assert.equal(findButton(host, '↩️ 恢复'), undefined);
+  assert.equal(findButton(host, '预检'), undefined);
+  const toggleBtn = findButtonIncludes(host, '启用存档自动备份');
+  assert.ok(toggleBtn && toggleBtn.disabled);
+  cleanup();
+  assert.equal(host.children.length, 0);
+  assert.equal(activeIntervals.size, 0);
+}
+
+console.log('AUTO_BACKUP_UI_SMOKE_OK');
+"""
+        proc = subprocess.run(
+            [self.node_bin, "--input-type=module", "-", str(JS_PATH)],
+            input=script,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Auto-backup UI smoke failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("AUTO_BACKUP_UI_SMOKE_OK", proc.stdout)
+
+    def test_radar_doctor_and_auto_backup_diff_ui_smoke(self) -> None:
+        """验证第二波前端能力：VX Ace 实时雷达(寻路+侦察)、运行体检(Doctor)与快照对比虚拟 DOM 全闭环。"""
+        script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const jsUrl = pathToFileURL(process.argv[2]).href;
+
+class MockClassList {
+  constructor(owner) { this._owner = owner; this._set = new Set(); }
+  add(...names) { for (const n of names) if (n) this._set.add(n); this._sync(); }
+  remove(...names) { for (const n of names) this._set.delete(n); this._sync(); }
+  contains(n) { return this._set.has(n); }
+  _sync() { this._owner._className = [...this._set].join(' '); }
+}
+
+class MockElement {
+  constructor(tag) {
+    this.tagName = tag.toLowerCase();
+    this.children = [];
+    this.attributes = new Map();
+    this._text = '';
+    this._className = '';
+    this.classList = new MockClassList(this);
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.open = false;
+    this.id = '';
+    this.rel = '';
+    this.href = '';
+    this.type = '';
+    this.placeholder = '';
+    this.title = '';
+    this.onclick = null;
+    this.onchange = null;
+    this.oninput = null;
+    this.onkeydown = null;
+  }
+  get className() { return this._className; }
+  set className(val) {
+    this._className = String(val || '');
+    this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean));
+  }
+  get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+  set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+  get style() { throw new Error('CSP VIOLATION: .style accessed'); }
+  set style(_) { throw new Error('CSP VIOLATION: .style mutated'); }
+  set innerHTML(_) { throw new Error('CSP VIOLATION: innerHTML mutated'); }
+  set outerHTML(_) { throw new Error('CSP VIOLATION: outerHTML mutated'); }
+  insertAdjacentHTML() { throw new Error('CSP VIOLATION: insertAdjacentHTML called'); }
+  append(...nodes) { for (const n of nodes) if (n !== undefined && n !== null) this.children.push(n); }
+  prepend(...nodes) { this.children.unshift(...nodes.filter(n => n !== undefined && n !== null)); }
+  replaceChildren(...nodes) { this._text = ''; this.children = []; this.append(...nodes); }
+  setAttribute(k, v) {
+    assert.notEqual(String(k).toLowerCase(), 'style', 'CSP VIOLATION: setAttribute(style)');
+    this.attributes.set(k, String(v));
+  }
+  getAttribute(k) { return this.attributes.get(k) ?? null; }
+  click() {
+    if (typeof this.onclick === 'function' && !this.disabled) {
+      return this.onclick({ currentTarget: this, target: this });
+    }
+  }
+}
+
+const head = new MockElement('head');
+globalThis.document = {
+  head,
+  createElement: tag => new MockElement(tag),
+  getElementById: id => head.children.find(c => c.id === id) || null,
+};
+
+const activeIntervals = new Set();
+const activeTimeouts = new Set();
+globalThis.setInterval = fn => { const h = { fn }; activeIntervals.add(h); return h; };
+globalThis.clearInterval = h => { activeIntervals.delete(h); };
+globalThis.setTimeout = fn => { const h = { fn }; activeTimeouts.add(h); return h; };
+globalThis.clearTimeout = h => { activeTimeouts.delete(h); };
+
+const kit = {
+  emptyState(title, detail = '') {
+    const box = document.createElement('div');
+    box.className = 'jz-empty';
+    box.setAttribute('role', 'status');
+    const h3 = document.createElement('h3');
+    h3.textContent = title;
+    const p = document.createElement('p');
+    p.textContent = detail;
+    box.append(h3, p);
+    return box;
+  },
+};
+
+const allNodes = root => [root, ...root.children.flatMap(allNodes)];
+const findButton = (root, text) => allNodes(root).find(n => n.tagName === 'button' && n.textContent === text);
+const findButtonIncludes = (root, substr) => allNodes(root).find(n => n.tagName === 'button' && n.textContent.includes(substr));
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+
+const mod = await import(jsUrl);
+assert.equal(Object.keys(mod.RPG_API).length, 14, 'RPG_API must remain strictly 14 keys');
+
+const allRoutes = [
+  { method: 'GET', path: '/api/rpg/status' },
+  { method: 'POST', path: '/api/rpg/arm' },
+  { method: 'POST', path: '/api/rpg/disarm' },
+  { method: 'GET', path: '/api/rpg/library' },
+  { method: 'POST', path: '/api/rpg/detect' },
+  { method: 'GET', path: '/api/rpg/vxace/backups' },
+  { method: 'POST', path: '/api/rpg/vxace/restore' },
+  { method: 'GET', path: '/api/rpg/vxace/live' },
+  { method: 'GET', path: '/api/rpg/vxace/map/routes' },
+  { method: 'GET', path: '/api/rpg/vxace/scout' },
+  { method: 'GET', path: '/api/rpg/vxace/doctor' },
+  { method: 'GET', path: '/api/rpg/backup/auto/status' },
+  { method: 'POST', path: '/api/rpg/backup/auto/config' },
+  { method: 'POST', path: '/api/rpg/backup/auto/run' },
+  { method: 'POST', path: '/api/rpg/backup/auto/restore' },
+  { method: 'GET', path: '/api/rpg/backup/auto/diff' },
+];
+
+const calls = [];
+let failNextDoctor = false;
+let panelSpec = null;
+
+const ctx = {
+  kit,
+  manifest: { auth_role: 'admin', read_only: false, api_routes: allRoutes },
+  registerPanel(_, spec) { panelSpec = spec; },
+  target: { get: () => '', onChange: () => () => {} },
+  async api(path, options = {}) {
+    const url = new URL(path, 'http://127.0.0.1');
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ method: options.method || 'GET', pathname: url.pathname, search: url.search, body });
+
+    if (url.pathname === '/api/rpg/status') {
+      return {
+        version: '0.1.0',
+        vxace: {
+          loaded: true,
+          game_dir: 'C:\\RadarVx',
+          game_title: '雷达测试录',
+          saves: [{ name: 'Save01.rvdata2', size: 4096 }],
+        },
+        mvmz: { connected: false },
+      };
+    }
+    if (url.pathname === '/api/rpg/library') return { items: [] };
+    if (url.pathname === '/api/rpg/vxace/save') {
+      return {
+        save_name: 'Save01.rvdata2',
+        gold: 1200,
+        steps: 30,
+        map_id: 1,
+        map_name: '新手村',
+        player: { x: 1, y: 1, move_speed: 4, through: false },
+        system: {},
+        actors: [],
+        inventory: { items: [], weapons: [], armors: [], formats: {} },
+        switches: { total: 10, on_count: 1 },
+        variables: { total: 10, non_zero_count: 1 },
+      };
+    }
+    if (url.pathname === '/api/rpg/vxace/database') {
+      return { items: [{ id: 1, name: '新手村', parent_id: 0, order: 1 }] };
+    }
+    if (url.pathname === '/api/rpg/vxace/backups') return { items: [] };
+    if (url.pathname === '/api/rpg/vxace/live') {
+      return {
+        pid: 5566,
+        map: { found: true, map_id: 1, map_name: '新手村' },
+        player: { found: true, x: 2, y: 3, direction: 6 },
+        party: { found: true, gold: 1200, steps: 30 },
+      };
+    }
+    if (url.pathname === '/api/rpg/vxace/map/routes') {
+      if (url.searchParams.get('to_event_id')) {
+        return {
+          ok: true,
+          map_id: 1,
+          start: [2, 3],
+          goal: [5, 3],
+          reachable: true,
+          steps: 3,
+          segments: [{ direction: '右', steps: 3, to: [5, 3] }],
+          vertices: [[2, 3], [5, 3]],
+          target_event: { event_id: 1, name: '北门传送', x: 5, y: 3 },
+        };
+      }
+      return {
+        ok: true,
+        map_id: 1,
+        map_name: '新手村',
+        width: 10,
+        height: 10,
+        reachable_tile_count: 64,
+        transfers_total: 1,
+        transfers: [
+          {
+            event_id: 1,
+            event_name: '北门传送',
+            x: 5,
+            y: 3,
+            target_map_id: 2,
+            target_map_name: '王都',
+            target_x: 1,
+            target_y: 1,
+            reachable: true,
+            steps: 3,
+            segments: [{ direction: '右', steps: 3, to: [5, 3] }],
+          },
+        ],
+        other_events: [
+          { event_id: 2, name: '村口宝箱', x: 4, y: 4, tags: ['chest'], reachable: true, steps: 3 },
+        ],
+        other_events_summary: { total: 1, reachable: 1 },
+      };
+    }
+    if (url.pathname === '/api/rpg/vxace/scout') {
+      return {
+        ok: true,
+        visited_maps_count: 2,
+        matched_events_count: 1,
+        save: { save_name: 'Save01.rvdata2' },
+        maps: [
+          {
+            map_id: 1,
+            map_name: '新手村',
+            depth: 0,
+            skipped: false,
+            events: [
+              {
+                event_id: 2,
+                name: '村口宝箱',
+                x: 4,
+                y: 4,
+                route: { reachable: true, steps: 3, segments: [{ direction: '右', steps: 2 }, { direction: '下', steps: 1 }] },
+                pages: [
+                  {
+                    page: 1,
+                    conditions: [{ summary: 'SW[1:主线]=ON (ON 满足)', satisfied: true }],
+                    branches: [{ summary: 'VAR[2:钥匙]=0 (>=1 不满足)', satisfied: false }],
+                    dialogues: ['发现闪亮宝箱！'],
+                    choices: ['打开', '离开'],
+                    transfers: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+    }
+    if (url.pathname === '/api/rpg/vxace/doctor') {
+      if (failNextDoctor) {
+        failNextDoctor = false;
+        const err = new Error('VxAceDoctorError');
+        err.code = 'VxAceDoctorError';
+        err.status = 400;
+        throw err;
+      }
+      return {
+        ok: true,
+        summary_level: 'warn',
+        findings_count: { critical: 0, warn: 1, info: 0 },
+        findings: [
+          {
+            severity: 'warn',
+            code: 'pe_laa_disabled',
+            title: '32 位主程序未开启 4GB LAA',
+            detail: 'Game.exe 仅 2GB 地址空间上限',
+            suggestion: '建议备份后开启 4GB LAA 补丁',
+          },
+        ],
+        laa: { found: true, valid_pe: true, pe_format: 'PE32', machine_name: 'x86', characteristics_hex: '0x0102', laa_enabled: false, needs_laa_patch: true },
+        save_map: { has_save: true, save_name: 'Save01.rvdata2', save_size_mb: 1.2, total_objects: 2400, total_ast_nodes: 9600, map_id: 1, active_events: 12, parallel_events: 2, unique_character_names: 8, active_parallel_common_events: 1, zoom_mode: false, top_bloat_keys: [{ key: 'map', byte_ratio: 0.42 }] },
+        errors_log: { exists: true, entries_count: 1, latest: { exception_class: 'FiberError', script_location: 'Map:42', diagnosis_zh: 'Ruby 协程异常中断', suggestion_zh: '检查并行事件等待' } },
+        live: { running: true, pid: 5566, name: 'Game.exe', virtual_mb: 850, private_mb: 420, memory_pressure_ratio: 0.415, va_limit_gb: 2, gdi_handles: 320, user_handles: 110, handle_count: 450, non_system_dlls: [{ name: 'RGSSHook.dll', category: 'rgss_hook' }] },
+      };
+    }
+    if (url.pathname === '/api/rpg/backup/auto/status') {
+      return {
+        game_dir: 'C:\\RadarVx',
+        engine: 'vxace',
+        supported: true,
+        save_count: 1,
+        policy: { enabled: false, interval_sec: 5, max_snapshots: 20, max_total_mb: 128, include_autosave: true, include_system_save: false },
+        enabled: false,
+        watcher_running: false,
+        snapshot_count: 2,
+        total_bytes: 8192,
+        snapshots: [
+          { snapshot_id: 'snap_b', created_at: '2026-12-25T01:00:00Z', reason: 'manual', save_name: 'Save01.rvdata2', size: 4200, sha256: 'b'.repeat(64) },
+          { snapshot_id: 'snap_a', created_at: '2026-12-25T00:00:00Z', reason: 'watch', save_name: 'Save01.rvdata2', size: 4000, sha256: 'a'.repeat(64) },
+        ],
+      };
+    }
+    if (url.pathname === '/api/rpg/backup/auto/diff') {
+      const a = url.searchParams.get('snapshot_id_a');
+      const b = url.searchParams.get('snapshot_id_b');
+      return {
+        ok: true,
+        mode: b ? 'snapshot_vs_snapshot' : 'snapshot_vs_current',
+        engine: 'vxace',
+        save_name: 'Save01.rvdata2',
+        snapshot_id_a: a,
+        snapshot_id_b: b,
+        same_bytes: false,
+        size_delta: 200,
+        mtime_delta_sec: 3600,
+        sha256: { a: 'a'.repeat(64), b: 'b'.repeat(64), same: false },
+        semantic_available: true,
+        has_semantic_changes: true,
+        header: { a: { playtime_s: '01:00:00', lead_level: 10 }, b: { playtime_s: '01:20:00', lead_level: 12 }, lead_level_delta: 2 },
+        location: { a: { map_id: 1, map_name: '新手村', x: 1, y: 1 }, b: { map_id: 2, map_name: '王都', x: 5, y: 6 }, changed: true },
+        gold_delta: 500,
+        gold: { a: 1000, b: 1500, delta: 500, changed: true },
+        switches_changed: [{ id: 1, name: '主线', before: false, after: true }],
+        switches_changed_total: 1,
+        variables_changed: [{ id: 2, name: '好感', before: 5, after: 15, delta: 10 }],
+        variables_changed_total: 1,
+        items_changed: [{ kind: 'items', id: 1, name: '药水', before: 2, after: 5, delta: 3 }],
+        items_changed_total: 1,
+      };
+    }
+    throw new Error('Unhandled route: ' + url.pathname);
+  },
+};
+
+mod.activate(ctx);
+const host = new MockElement('div');
+const cleanup = panelSpec.mount(ctx, host);
+await flush();
+
+// 1. 地图与对比 -> 实时定位并扫描 + 查走法 + 侦察前置条件
+findButton(host, '🗺️ 地图与对比').click();
+await flush();
+findButton(host, '📡 实时定位并扫描').click();
+await flush();
+
+assert.ok(calls.some(c => c.pathname === '/api/rpg/vxace/live'));
+assert.ok(calls.some(c => c.pathname === '/api/rpg/vxace/map/routes' && c.search.includes('x=2') && c.search.includes('y=3')));
+assert.ok(calls.some(c => c.pathname === '/api/rpg/vxace/scout' && c.search.includes('map_id=1')));
+assert.ok(host.textContent.includes('北门传送'));
+assert.ok(host.textContent.includes('右3'));
+assert.ok(host.textContent.includes('SW[1:主线]=ON'));
+assert.ok(host.textContent.includes('VAR[2:钥匙]=0'));
+
+findButton(host, '查走法').click();
+await flush();
+assert.ok(calls.some(c => c.pathname === '/api/rpg/vxace/map/routes' && c.search.includes('to_event_id=1')));
+assert.ok(host.textContent.includes('🎯 目标走法'));
+
+// 2. 高级与开关 -> 运行体检（Doctor）+ VxAceDoctorError 中文翻译
+findButton(host, '⚙️ 高级与开关').click();
+await flush();
+findButton(host, '运行体检').click();
+await flush();
+findButton(host, '一键运行体检').click();
+await flush();
+assert.ok(calls.some(c => c.pathname === '/api/rpg/vxace/doctor' && c.search.includes('include_live=1')));
+assert.ok(host.textContent.includes('32 位主程序未开启 4GB LAA'));
+assert.ok(host.textContent.includes('FiberError'));
+assert.ok(host.textContent.includes('RGSSHook.dll'));
+
+failNextDoctor = true;
+findButton(host, '一键运行体检').click();
+await flush();
+const alertBox = allNodes(host).find(n => n.className === 'jz-rpg-alert');
+assert.ok(alertBox && alertBox.textContent.includes('运行体检执行失败'), alertBox?.textContent);
+
+// 3. 高级与开关 -> 历史备份与一键回滚 -> 自动备份「对比当前」与「对比所选」
+findButtonIncludes(host, '历史备份与一键回滚').click();
+await flush();
+
+const compareCurrentBtns = allNodes(host).filter(n => n.tagName === 'button' && n.textContent === '对比当前');
+assert.equal(compareCurrentBtns.length, 2);
+compareCurrentBtns[0].click();
+await flush();
+assert.ok(calls.some(c => c.pathname === '/api/rpg/backup/auto/diff' && c.search.includes('snapshot_id_a=snap_b') && !c.search.includes('snapshot_id_b')));
+assert.ok(host.textContent.includes('01:20:00') && host.textContent.includes('+500') && host.textContent.includes('药水'));
+
+// 两次点击「对比所选」发起 snapshot_a vs snapshot_b
+const compareSelBtns1 = allNodes(host).filter(n => n.tagName === 'button' && n.textContent === '对比所选');
+assert.equal(compareSelBtns1.length, 2);
+compareSelBtns1[1].click(); // 选中 snap_a 作为基准
+await flush();
+const compareSelBtns2 = allNodes(host).filter(n => n.tagName === 'button' && n.textContent === '对比所选');
+assert.equal(compareSelBtns2.length, 1);
+compareSelBtns2[0].click(); // 对比 snap_a vs snap_b
+await flush();
+assert.ok(calls.some(c => c.pathname === '/api/rpg/backup/auto/diff' && c.search.includes('snapshot_id_a=snap_a') && c.search.includes('snapshot_id_b=snap_b')));
+
+cleanup();
+assert.equal(host.children.length, 0);
+assert.equal(activeIntervals.size, 0);
+assert.equal(activeTimeouts.size, 0);
+console.log('RADAR_DOCTOR_DIFF_UI_SMOKE_OK');
+"""
+        proc = subprocess.run(
+            [self.node_bin, "--input-type=module", "-", str(JS_PATH)],
+            input=script,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=25,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Radar/Doctor/Diff UI smoke failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("RADAR_DOCTOR_DIFF_UI_SMOKE_OK", proc.stdout)
 
 
 class WorkbenchStaticMountTests(unittest.TestCase):

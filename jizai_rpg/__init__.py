@@ -20,7 +20,35 @@ if TYPE_CHECKING:
         unwrap_str,
     )
     from .mvmz import MvMzCdpAdapter, MvMzError, build_mvmz_jct_bundle
+    from .save_backup import (
+        SaveAutoBackupStore,
+        SaveBackupError,
+        SaveBackupPolicy,
+        SaveBackupWatcher,
+        detect_save_targets,
+    )
     from .vxace import VXACE_SOUND_LABELS, VxAceError, VxAceWorkspace
+    from .vxace_doctor import (
+        VxAceDoctorError,
+        diagnose_live_process,
+        diagnose_save_and_map,
+        inspect_pe_laa,
+        parse_errors_log,
+        run_vxace_doctor,
+    )
+    from .vxace_live import (
+        VxAceLiveError,
+        VxAceLiveProbe,
+        find_vxace_processes,
+        resolve_readonly_game_dir,
+    )
+    from .vxace_map import (
+        VxAceMapData,
+        analyze_map_routes,
+        find_shortest_path,
+        load_vxace_map,
+    )
+    from .vxace_scout import inspect_vxace_common_events, scout_vxace_maps
     from .workbench_plugin import (
         PLUGIN_NAME,
         UI_PLUGIN_DIR,
@@ -44,10 +72,36 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "VXACE_SOUND_LABELS": (".vxace", "VXACE_SOUND_LABELS"),
     "VxAceError": (".vxace", "VxAceError"),
     "VxAceWorkspace": (".vxace", "VxAceWorkspace"),
+    # vxace_map
+    "VxAceMapData": (".vxace_map", "VxAceMapData"),
+    "load_vxace_map": (".vxace_map", "load_vxace_map"),
+    "find_shortest_path": (".vxace_map", "find_shortest_path"),
+    "analyze_map_routes": (".vxace_map", "analyze_map_routes"),
+    # vxace_live
+    "VxAceLiveError": (".vxace_live", "VxAceLiveError"),
+    "VxAceLiveProbe": (".vxace_live", "VxAceLiveProbe"),
+    "find_vxace_processes": (".vxace_live", "find_vxace_processes"),
+    "resolve_readonly_game_dir": (".vxace_live", "resolve_readonly_game_dir"),
+    # vxace_scout
+    "inspect_vxace_common_events": (".vxace_scout", "inspect_vxace_common_events"),
+    "scout_vxace_maps": (".vxace_scout", "scout_vxace_maps"),
+    # vxace_doctor
+    "VxAceDoctorError": (".vxace_doctor", "VxAceDoctorError"),
+    "inspect_pe_laa": (".vxace_doctor", "inspect_pe_laa"),
+    "parse_errors_log": (".vxace_doctor", "parse_errors_log"),
+    "diagnose_save_and_map": (".vxace_doctor", "diagnose_save_and_map"),
+    "diagnose_live_process": (".vxace_doctor", "diagnose_live_process"),
+    "run_vxace_doctor": (".vxace_doctor", "run_vxace_doctor"),
     # mvmz
     "MvMzCdpAdapter": (".mvmz", "MvMzCdpAdapter"),
     "MvMzError": (".mvmz", "MvMzError"),
     "build_mvmz_jct_bundle": (".mvmz", "build_mvmz_jct_bundle"),
+    # save_backup
+    "SaveAutoBackupStore": (".save_backup", "SaveAutoBackupStore"),
+    "SaveBackupError": (".save_backup", "SaveBackupError"),
+    "SaveBackupPolicy": (".save_backup", "SaveBackupPolicy"),
+    "SaveBackupWatcher": (".save_backup", "SaveBackupWatcher"),
+    "detect_save_targets": (".save_backup", "detect_save_targets"),
     # workbench_plugin
     "PLUGIN_NAME": (".workbench_plugin", "PLUGIN_NAME"),
     "UI_PLUGIN_DIR": (".workbench_plugin", "UI_PLUGIN_DIR"),
@@ -64,17 +118,38 @@ __all__ = [
     "MarshalWriter",
     "MvMzCdpAdapter",
     "MvMzError",
+    "SaveAutoBackupStore",
+    "SaveBackupError",
+    "SaveBackupPolicy",
+    "SaveBackupWatcher",
+    "VxAceDoctorError",
     "VxAceError",
+    "VxAceLiveError",
+    "VxAceLiveProbe",
+    "VxAceMapData",
     "VxAceWorkspace",
     "__version__",
+    "analyze_map_routes",
     "apply_byte_patches",
     "attach_to_engine",
     "build_mvmz_jct_bundle",
+    "detect_save_targets",
+    "diagnose_live_process",
+    "diagnose_save_and_map",
     "dump_marshal",
     "dump_marshal_chunks",
     "encode_marshal_long",
+    "find_shortest_path",
+    "find_vxace_processes",
+    "inspect_pe_laa",
+    "inspect_vxace_common_events",
+    "load_vxace_map",
     "parse_all_chunks",
+    "parse_errors_log",
     "register_rpg_plugin",
+    "resolve_readonly_game_dir",
+    "run_vxace_doctor",
+    "scout_vxace_maps",
     "unwrap_str",
 ]
 

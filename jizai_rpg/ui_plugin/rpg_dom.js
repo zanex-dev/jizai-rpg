@@ -8,8 +8,17 @@ export const RPG_EXTRA_API = Object.freeze({
   DETECT: '/api/rpg/detect',
   VXACE_BACKUPS: '/api/rpg/vxace/backups',
   VXACE_RESTORE: '/api/rpg/vxace/restore',
+  VXACE_LIVE: '/api/rpg/vxace/live',
+  VXACE_MAP_ROUTES: '/api/rpg/vxace/map/routes',
+  VXACE_SCOUT: '/api/rpg/vxace/scout',
+  VXACE_DOCTOR: '/api/rpg/vxace/doctor',
   MVMZ_SCAN: '/api/rpg/mvmz/scan',
   MVMZ_LAUNCH: '/api/rpg/mvmz/launch',
+  BACKUP_AUTO_STATUS: '/api/rpg/backup/auto/status',
+  BACKUP_AUTO_CONFIG: '/api/rpg/backup/auto/config',
+  BACKUP_AUTO_RUN: '/api/rpg/backup/auto/run',
+  BACKUP_AUTO_RESTORE: '/api/rpg/backup/auto/restore',
+  BACKUP_AUTO_DIFF: '/api/rpg/backup/auto/diff',
 });
 
 export const SOUND_ZH_LABELS = Object.freeze({

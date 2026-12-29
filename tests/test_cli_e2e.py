@@ -1,8 +1,8 @@
 """Jizai RPG CLI 端到端测试与顶层包导出校验。
 
 覆盖：
-- `jizai_rpg` 顶层统一导出与懒加载；
-- `jizai-rpg vxace summary|inspect|diff|wash|mute`（默认文本输出与 `--json`，dry_run 与 `--apply`，`--sync-dataex`）；
+- `jizai_rpg` 顶层统一导出与懒加载（含 `vxace_map`/`vxace_live` 零 `jizaihou` 强制依赖校验）；
+- `jizai-rpg vxace summary|inspect|diff|wash|mute|map|live`（默认文本输出与 `--json`，dry_run 与 `--apply`，`--sync-dataex`）；
 - `jizai-rpg ui` 真实回环拉起（正常模式与 `--read-only` 模式），校验 `/api/rpg/status`、
   `/ext/rpg_studio/rpg.js` 与 `POST /api/rpg/vxace/open`（200）及优雅退出零 `ResourceWarning`。
 """
@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import jizai_rpg
 from jizai_rpg import cli as rpg_cli
-from jizai_rpg.marshal48 import RubyObject, RubyRawStr, RubySymbol, dump_marshal
+from jizai_rpg.marshal48 import RubyObject, RubyRawStr, RubySymbol, RubyUserDef, dump_marshal
 try:
     from test_marshal48_and_vxace import (
         _build_standard_save_bytes,
@@ -86,17 +87,38 @@ class TestTopLevelExports(unittest.TestCase):
             "MarshalWriter",
             "MvMzCdpAdapter",
             "MvMzError",
+            "SaveAutoBackupStore",
+            "SaveBackupError",
+            "SaveBackupPolicy",
+            "SaveBackupWatcher",
+            "VxAceDoctorError",
             "VxAceError",
+            "VxAceLiveError",
+            "VxAceLiveProbe",
+            "VxAceMapData",
             "VxAceWorkspace",
             "__version__",
+            "analyze_map_routes",
             "apply_byte_patches",
             "attach_to_engine",
             "build_mvmz_jct_bundle",
+            "detect_save_targets",
+            "diagnose_live_process",
+            "diagnose_save_and_map",
             "dump_marshal",
             "dump_marshal_chunks",
             "encode_marshal_long",
+            "find_shortest_path",
+            "find_vxace_processes",
+            "inspect_pe_laa",
+            "inspect_vxace_common_events",
+            "load_vxace_map",
             "parse_all_chunks",
+            "parse_errors_log",
             "register_rpg_plugin",
+            "resolve_readonly_game_dir",
+            "run_vxace_doctor",
+            "scout_vxace_maps",
             "unwrap_str",
         }
         self.assertTrue(expected.issubset(set(jizai_rpg.__all__)))
@@ -105,6 +127,190 @@ class TestTopLevelExports(unittest.TestCase):
             self.assertIsNotNone(getattr(jizai_rpg, name))
         self.assertEqual(jizai_rpg.PLUGIN_NAME, "rpg_studio")
         self.assertTrue(jizai_rpg.UI_PLUGIN_DIR.is_dir())
+
+    def test_lazy_exports_defer_submodules_and_require_no_jizaihou(self) -> None:
+        script = r"""
+import sys
+sys.modules["jizaihou"] = None
+sys.modules["jizaihou.backends"] = None
+sys.modules["jizaihou.backends.win32_memory"] = None
+sys.modules["jizaihou.state"] = None
+sys.modules["jizaihou.state.native_slot"] = None
+
+import jizai_rpg
+
+for mod in (
+    "jizai_rpg.vxace_map",
+    "jizai_rpg.vxace_live",
+    "jizai_rpg.vxace_scout",
+    "jizai_rpg.vxace_doctor",
+    "jizai_rpg.save_backup",
+    "jizai_rpg.mvmz",
+    "jizai_rpg.workbench_plugin",
+):
+    assert mod not in sys.modules, f"{mod} eagerly imported on top-level import"
+
+import jizai_rpg.cli
+assert "jizai_rpg.save_backup" not in sys.modules, "jizai_rpg.save_backup eagerly imported by cli"
+assert "jizai_rpg.vxace_doctor" not in sys.modules, "jizai_rpg.vxace_doctor eagerly imported by cli"
+
+for sym in (
+    "VxAceMapData",
+    "load_vxace_map",
+    "find_shortest_path",
+    "analyze_map_routes",
+    "scout_vxace_maps",
+    "inspect_vxace_common_events",
+):
+    assert getattr(jizai_rpg, sym) is not None, sym
+assert "jizai_rpg.vxace_live" not in sys.modules
+assert "jizai_rpg.vxace_doctor" not in sys.modules
+
+for sym in (
+    "VxAceDoctorError",
+    "inspect_pe_laa",
+    "parse_errors_log",
+    "diagnose_save_and_map",
+    "diagnose_live_process",
+    "run_vxace_doctor",
+    "VxAceLiveError",
+    "VxAceLiveProbe",
+    "find_vxace_processes",
+    "resolve_readonly_game_dir",
+):
+    assert getattr(jizai_rpg, sym) is not None, sym
+assert "jizai_rpg.workbench_plugin" not in sys.modules
+print("OK_LAZY_NO_JIZAIHOU")
+"""
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        proc = subprocess.run(
+            [sys.executable, "-B", "-W", "error::ResourceWarning", "-c", script],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+        self.assertIn("OK_LAZY_NO_JIZAIHOU", proc.stdout)
+        self.assertNotIn("ResourceWarning", proc.stderr)
+
+
+def _build_synthetic_map_files(data_dir: Path) -> None:
+    """在 `data_dir` 中生成离线 `Tilesets.rvdata2` 与 `Map001.rvdata2`（含墙体、传送与宝箱事件）。"""
+    flags = [0] * 16
+    flags[1] = 0x00  # 全向可通行地面
+    flags[2] = 0x0F  # 四向阻挡墙体
+    flags_table = RubyUserDef(
+        "Table",
+        struct.pack("<5I", 1, len(flags), 1, 1, len(flags))
+        + struct.pack(f"<{len(flags)}H", *flags),
+    )
+    tileset1 = RubyObject("RPG::Tileset", {"@id": 1, "@name": "测试图块集", "@flags": flags_table})
+    (data_dir / "Tilesets.rvdata2").write_bytes(dump_marshal([None, tileset1]))
+
+    width, height, zsize = 6, 5, 3
+    total = width * height * zsize
+    grid = [0] * total
+    for y in range(height):
+        for x in range(width):
+            grid[x + y * width] = 1
+    # 在 (2, 1) 放置墙体，迫使 (1, 1) -> (4, 1) 绕行
+    grid[2 + 1 * width] = 2
+    map_table = RubyUserDef(
+        "Table",
+        struct.pack("<5I", 3, width, height, zsize, total)
+        + struct.pack(f"<{total}h", *grid),
+    )
+
+    def _cmd(code: int, params: list[object]) -> RubyObject:
+        return RubyObject("RPG::EventCommand", {"@code": code, "@indent": 0, "@parameters": params})
+
+    def _page(
+        *,
+        trigger: int,
+        priority_type: int,
+        through: bool,
+        commands: list[RubyObject],
+        character_name: str = "",
+    ) -> RubyObject:
+        return RubyObject(
+            "RPG::Event::Page",
+            {
+                "@condition": RubyObject("RPG::Event::Page::Condition", {}),
+                "@graphic": RubyObject(
+                    "RPG::Event::Page::Graphic",
+                    {
+                        "@tile_id": 0,
+                        "@character_name": character_name,
+                        "@character_index": 0,
+                        "@direction": 2,
+                        "@pattern": 1,
+                    },
+                ),
+                "@move_type": 0,
+                "@move_speed": 3,
+                "@move_frequency": 3,
+                "@walk_anime": True,
+                "@step_anime": False,
+                "@direction_fix": False,
+                "@through": through,
+                "@priority_type": priority_type,
+                "@trigger": trigger,
+                "@list": [*commands, _cmd(0, [])],
+            },
+        )
+
+    ev_transfer = RubyObject(
+        "RPG::Event",
+        {
+            "@id": 1,
+            "@name": "前往迷宫",
+            "@x": 4,
+            "@y": 1,
+            "@pages": [
+                _page(
+                    trigger=1,
+                    priority_type=0,
+                    through=False,
+                    commands=[_cmd(201, [0, 12, 3, 5, 2])],
+                )
+            ],
+        },
+    )
+    ev_chest = RubyObject(
+        "RPG::Event",
+        {
+            "@id": 2,
+            "@name": "补给宝箱",
+            "@x": 1,
+            "@y": 3,
+            "@pages": [
+                _page(
+                    trigger=0,
+                    priority_type=1,
+                    through=False,
+                    character_name="!Chest",
+                    commands=[_cmd(125, [0, 0, 500]), _cmd(123, ["A", 0])],
+                )
+            ],
+        },
+    )
+    map_obj = RubyObject(
+        "RPG::Map",
+        {
+            "@display_name": "新手村广场",
+            "@tileset_id": 1,
+            "@width": width,
+            "@height": height,
+            "@scroll_type": 0,
+            "@data": map_table,
+            "@events": {1: ev_transfer, 2: ev_chest},
+        },
+    )
+    (data_dir / "Map001.rvdata2").write_bytes(dump_marshal(map_obj))
 
 
 class TestCliVxAceCommands(unittest.TestCase):
@@ -371,6 +577,551 @@ class TestCliVxAceCommands(unittest.TestCase):
         self.assertIn("根目录", sum_help)
         self.assertIn("根目录", wash_help)
 
+    def test_vxace_map_meta_routes_goal_and_errors(self) -> None:
+        _build_synthetic_map_files(self.data_dir)
+        (self.game_dir / "Game.exe").write_bytes(b"VX_EXE")
+
+        # 1. 不带 --start：输出地图元数据、传送点与事件概要（文本 + --json）
+        code, out, err = self._run_cli(["vxace", "map", str(self.game_dir), "1"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("地图 #1 伊利亚斯维尔", out)
+        self.assertIn("新手村广场", out)
+        self.assertIn("6x5", out)
+        self.assertIn("前往迷宫", out)
+        self.assertIn("补给宝箱", out)
+
+        code, out, err = self._run_cli(
+            ["vxace", "map", f'"{self.game_dir / "Game.exe"}"', "1", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        meta = json.loads(out)
+        self.assertEqual(meta["map_id"], 1)
+        self.assertEqual(meta["map_name"], "伊利亚斯维尔")
+        self.assertEqual(meta["width"], 6)
+        self.assertEqual(meta["height"], 5)
+        self.assertEqual(meta["tileset_id"], 1)
+        self.assertEqual(meta["transfers_total"], 1)
+        self.assertEqual(meta["event_count"], 2)
+
+        # 2. 带 --start：调用 analyze_map_routes（文本 + --json），兼容 Data/ 子目录回退
+        code, out, err = self._run_cli(
+            ["vxace", "map", str(self.game_dir / "Data"), "1", "--start", "1,1"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("传送出口: 1/1 可达", out)
+        self.assertIn("E#1", out)
+        self.assertIn("5 步", out)
+
+        code, out, err = self._run_cli(
+            ["vxace", "map", str(self.game_dir), "1", "--start", "1,1", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        routes_data = json.loads(out)
+        self.assertEqual(routes_data["transfers_total"], 1)
+        self.assertTrue(routes_data["transfers"][0]["reachable"])
+        self.assertEqual(routes_data["transfers"][0]["steps"], 5)
+
+        # 3. 带 --start 与 --goal：最短路绕开 (2, 1) 墙体
+        code, out, err = self._run_cli(
+            ["vxace", "map", str(self.game_dir), "1", "--start", "1,1", "--goal", "4,1"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("目标路线: (1, 1) -> (4, 1) | 可达 | 5 步", out)
+        self.assertIn("分步:", out)
+
+        code, out, err = self._run_cli(
+            ["vxace", "map", str(self.game_dir), "1", "--start", "1,1", "--goal", "4,1", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        goal_data = json.loads(out)
+        self.assertTrue(goal_data["reachable"])
+        self.assertEqual(goal_data["steps"], 5)
+        self.assertEqual(goal_data["goal"], [4, 1])
+
+        # 4. 仅传 --goal 缺 --start -> 清晰报错
+        code, out, err = self._run_cli(
+            ["vxace", "map", str(self.game_dir), "1", "--goal", "4,1", "--json"]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--start", json.loads(out)["error"])
+
+        # 5. 非法坐标与 UNC 路径拦截
+        for bad_args in (
+            ["vxace", "map", str(self.game_dir), "1", "--start", "-1,1"],
+            ["vxace", "map", str(self.game_dir), "1", "--start", "a,b"],
+            ["vxace", "map", str(self.game_dir), "1", "--start", "1,2,3"],
+            ["vxace", "map", str(self.game_dir), "1", "--start", "1,1", "--goal", "1, 2"],
+            ["vxace", "map", str(self.game_dir), "0"],
+        ):
+            code, out, err = self._run_cli([*bad_args, "--json"])
+            self.assertEqual(code, 1, (bad_args, out, err))
+            self.assertFalse(json.loads(out)["ok"])
+
+        with patch.object(Path, "resolve", side_effect=AssertionError("Path.resolve must not run on UNC")):
+            code, out, err = self._run_cli(
+                ["vxace", "map", r"\\attacker.invalid\share\game", "1", "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
+
+        # 6. 无 jizaihou 环境下离线 vxace map 仍完全可用
+        script = r"""
+import json, sys
+sys.modules["jizaihou"] = None
+from jizai_rpg import cli
+rc = cli.main(["vxace", "map", sys.argv[1], "1", "--start", "1,1", "--goal", "4,1", "--json"])
+raise SystemExit(rc)
+"""
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        proc = subprocess.run(
+            [sys.executable, "-B", "-W", "error::ResourceWarning", "-c", script, str(self.game_dir)],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        sub_res = json.loads(proc.stdout)
+        self.assertTrue(sub_res["reachable"])
+        self.assertEqual(sub_res["steps"], 5)
+        self.assertNotIn("ResourceWarning", proc.stderr)
+
+    def test_vxace_live_cli_mocked_probe_pid_resolution_route_and_errors(self) -> None:
+        from jizai_rpg import vxace_live
+        from jizai_rpg.vxace_map import analyze_map_routes
+
+        _build_synthetic_map_files(self.data_dir)
+        (self.game_dir / "Game.exe").write_bytes(b"VX_EXE")
+
+        created_probes: list[object] = []
+
+        class FakeCliLiveProbe:
+            def __init__(self, pid: int, *, game_dir: Path | None = None) -> None:
+                self.pid = pid
+                self.game_dir = game_dir
+                self.entered = False
+                self.closed = False
+                self.calls: list[tuple[bool, tuple[int, int] | None]] = []
+                created_probes.append(self)
+
+            def __enter__(self) -> FakeCliLiveProbe:
+                self.entered = True
+                return self
+
+            def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
+                self.closed = True
+
+            def get_overview(
+                self,
+                *,
+                include_route: bool = False,
+                goal: tuple[int, int] | None = None,
+            ) -> dict[str, object]:
+                self.calls.append((include_route, goal))
+                route = None
+                if include_route and self.game_dir is not None:
+                    route = analyze_map_routes(self.game_dir, 1, (1, 1), goal=goal)
+                return {
+                    "engine": "vxace",
+                    "mode": "live_native",
+                    "pid": self.pid,
+                    "game_dir": str(self.game_dir),
+                    "layout_source": "save",
+                    "map": {
+                        "found": True,
+                        "map_id": 1,
+                        "map_name": "伊利亚斯维尔",
+                        "display_x": 0.0,
+                        "display_y": 0.0,
+                        "tileset_id": 1,
+                    },
+                    "player": {
+                        "found": True,
+                        "source": "live_player_memory",
+                        "x": 1,
+                        "y": 1,
+                        "direction": 6,
+                        "move_speed": 4,
+                    },
+                    "party": {
+                        "found": True,
+                        "gold": 4321,
+                        "steps": 88,
+                        "in_battle": False,
+                    },
+                    "route": route,
+                }
+
+        # 1. 自动探测 1 个进程 + 文本与 --json + 引号与 Game.exe 回退
+        with (
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                return_value=[{"pid": 2345, "name": "Game.exe", "exe_path": "C:\\Mock\\Game.exe"}],
+            ) as mock_finder,
+            patch.object(vxace_live, "VxAceLiveProbe", FakeCliLiveProbe),
+        ):
+            code, out, err = self._run_cli(
+                ["vxace", "live", f'"{self.game_dir / "Game.exe"}"']
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn("PID: 2345", out)
+            self.assertIn("#1 伊利亚斯维尔", out)
+            self.assertIn("(1, 1)", out)
+            self.assertIn("live_player_memory", out)
+            self.assertIn("金币: 4321 | 步数: 88", out)
+            mock_finder.assert_called_once()
+            probe = created_probes[-1]
+            self.assertTrue(probe.entered and probe.closed)
+            self.assertEqual(probe.game_dir, self.game_dir.resolve())
+            self.assertEqual(probe.calls, [(False, None)])
+
+            # 带 --route（文本输出含传送出口与分步摘要）
+            code, out, err = self._run_cli(["vxace", "live", str(self.game_dir), "--route"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("传送出口: 1/1 可达", out)
+            self.assertIn("E#1", out)
+            self.assertIn("5 步", out)
+
+            # 带 --route --goal 4,1 --json
+            code, out, err = self._run_cli(
+                ["vxace", "live", str(self.game_dir), "--route", "--goal", "4,1", "--json"]
+            )
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertEqual(payload["pid"], 2345)
+            self.assertEqual(payload["party"]["gold"], 4321)
+            self.assertTrue(payload["route"]["reachable"])
+            self.assertEqual(payload["route"]["steps"], 5)
+            self.assertEqual(created_probes[-1].calls, [(True, (4, 1))])
+
+        # 2. 显式 --pid 不调用 find_vxace_processes
+        with (
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                side_effect=AssertionError("find_vxace_processes must not be called when --pid given"),
+            ),
+            patch.object(vxace_live, "VxAceLiveProbe", FakeCliLiveProbe),
+        ):
+            code, out, err = self._run_cli(
+                ["vxace", "live", str(self.game_dir), "--pid", "7788", "--json"]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)["pid"], 7788)
+
+        # 3. 0 个进程 / 多个进程错误分支
+        with patch.object(vxace_live, "find_vxace_processes", return_value=[]):
+            code, out, err = self._run_cli(["vxace", "live", str(self.game_dir)])
+            self.assertEqual(code, 1)
+            self.assertIn("错误:", err)
+            self.assertIn("--pid", err)
+
+        with patch.object(
+            vxace_live,
+            "find_vxace_processes",
+            return_value=[
+                {"pid": 1001, "name": "Game.exe", "exe_path": ""},
+                {"pid": 2002, "name": "Game.exe", "exe_path": ""},
+            ],
+        ):
+            code, out, err = self._run_cli(["vxace", "live", str(self.game_dir), "--json"])
+            self.assertEqual(code, 1)
+            err_msg = json.loads(out)["error"]
+            self.assertIn("1001", err_msg)
+            self.assertIn("2002", err_msg)
+            self.assertIn("--pid", err_msg)
+
+        # 4. 非法 --pid / --goal / VxAceLiveError / UNC 拦截
+        for bad_args in (
+            ["vxace", "live", str(self.game_dir), "--pid", "0"],
+            ["vxace", "live", str(self.game_dir), "--pid", "-5"],
+            ["vxace", "live", str(self.game_dir), "--pid", "4294967296"],
+            ["vxace", "live", str(self.game_dir), "--pid", "1234", "--goal", "-1,2"],
+            ["vxace", "live", str(self.game_dir), "--pid", "1234", "--goal", "1,2,3"],
+            ["vxace", "live", str(self.game_dir), "--pid", "1234", "--goal", "abc"],
+        ):
+            code, out, err = self._run_cli([*bad_args, "--json"])
+            self.assertEqual(code, 1, (bad_args, out, err))
+            self.assertFalse(json.loads(out)["ok"])
+
+        with patch.object(
+            vxace_live,
+            "VxAceLiveProbe",
+            side_effect=vxace_live.VxAceLiveError("jizaihou unavailable"),
+        ):
+            code, out, err = self._run_cli(["vxace", "live", str(self.game_dir), "--pid", "1234"])
+            self.assertEqual(code, 1)
+            self.assertIn("jizaihou unavailable", err)
+            self.assertNotIn("Traceback", err)
+
+        with (
+            patch.object(Path, "resolve", side_effect=AssertionError("Path.resolve must not run on UNC")),
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                side_effect=AssertionError("must not probe processes on UNC game_dir"),
+            ),
+        ):
+            code, out, err = self._run_cli(
+                ["vxace", "live", r"\\attacker.invalid\share\game", "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
+
+        # 5. 省略 game_dir 时自动从 find_vxace_processes 提取 resolved_game_dir（含 MTool 联接标记）
+        with (
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                return_value=[
+                    {
+                        "pid": 4455,
+                        "name": "Game.exe",
+                        "exe_path": r"C:\MTool_Tmp\abc\Game.exe",
+                        "game_dir": r"C:\MTool_Tmp\abc",
+                        "resolved_game_dir": str(self.game_dir.resolve()),
+                        "via_symlink_wrapper": True,
+                    }
+                ],
+            ),
+            patch.object(vxace_live, "VxAceLiveProbe", FakeCliLiveProbe),
+        ):
+            code, out, err = self._run_cli(["vxace", "live", "--route", "--json"])
+            self.assertEqual(code, 0, err)
+            auto_payload = json.loads(out)
+            self.assertEqual(auto_payload["pid"], 4455)
+            self.assertTrue(auto_payload["via_symlink_wrapper"])
+            self.assertEqual(auto_payload["game_dir"], str(self.game_dir.resolve()))
+            self.assertTrue(auto_payload["route"]["transfers"][0]["reachable"])
+
+    def test_vxace_scout_cli_offline_live_ce_and_errors(self) -> None:
+        from jizai_rpg import vxace_live
+
+        _build_synthetic_map_files(self.data_dir)
+        (self.data_dir / "CommonEvents.rvdata2").write_bytes(
+            dump_marshal(
+                [
+                    None,
+                    RubyObject(
+                        "RPG::CommonEvent",
+                        {
+                            "@id": 0,
+                            "@name": "下标公共事件",
+                            "@trigger": 0,
+                            "@switch_id": 0,
+                            "@list": [
+                                RubyObject(
+                                    "RPG::EventCommand",
+                                    {"@code": 401, "@indent": 0, "@parameters": ["测试公共事件文本"]},
+                                ),
+                                RubyObject("RPG::EventCommand", {"@code": 0, "@indent": 0, "@parameters": []}),
+                            ],
+                        },
+                    ),
+                ]
+            )
+        )
+
+        # 1. 离线 scout（文本与 --json），带 --start、--query、--save auto、--ce
+        code, out, err = self._run_cli(
+            [
+                "vxace",
+                "scout",
+                str(self.game_dir),
+                "--map",
+                "1",
+                "--start",
+                "1,1",
+                "--depth",
+                "1",
+                "--query",
+                "宝箱",
+                "--save",
+                "auto",
+                "--ce",
+                "1",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("VX Ace 只读事件侦察", out)
+        self.assertIn("补给宝箱", out)
+        self.assertIn("CE#1 下标公共事件", out)
+
+        code, out, err = self._run_cli(
+            [
+                "vxace",
+                "scout",
+                str(self.game_dir),
+                "--map",
+                "1",
+                "--start",
+                "1,1",
+                "--depth",
+                "1",
+                "--query",
+                "宝箱",
+                "--save",
+                "auto",
+                "--ce",
+                "1",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["start_map_id"], 1)
+        self.assertEqual(payload["matched_events_count"], 1)
+        self.assertTrue(payload["maps"][0]["events"][0]["route"]["reachable"])
+        self.assertEqual(payload["common_events"][0]["matched_by"], "index")
+
+        # 2. --live 模式省略 game_dir 自动从进程发现真实只读目录并侦察当前地图
+        class _FakeScoutProbe:
+            def __init__(self, pid: int, *, game_dir: Path | None = None) -> None:
+                self.pid = pid
+                self.game_dir = game_dir
+
+            def __enter__(self) -> _FakeScoutProbe:
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                pass
+
+            def get_overview(self, *, include_route: bool = False) -> dict[str, object]:
+                return {
+                    "map": {"found": True, "map_id": 1, "map_name": "伊利亚斯维尔"},
+                    "player": {"found": True, "x": 1, "y": 1},
+                    "party": {"found": True, "gold": 999, "steps": 12},
+                }
+
+        with (
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                return_value=[
+                    {
+                        "pid": 6060,
+                        "name": "Game.exe",
+                        "exe_path": r"C:\MTool_Tmp\xyz\Game.exe",
+                        "game_dir": r"C:\MTool_Tmp\xyz",
+                        "resolved_game_dir": str(self.game_dir.resolve()),
+                        "via_symlink_wrapper": True,
+                    }
+                ],
+            ),
+            patch.object(vxace_live, "VxAceLiveProbe", _FakeScoutProbe),
+        ):
+            code, out, err = self._run_cli(
+                ["vxace", "scout", "--live", "--depth", "0", "--query", "宝箱", "--json"]
+            )
+            self.assertEqual(code, 0, err)
+            live_res = json.loads(out)
+            self.assertEqual(live_res["live"]["pid"], 6060)
+            self.assertTrue(live_res["live"]["via_symlink_wrapper"])
+            self.assertEqual(live_res["start"], [1, 1])
+            self.assertEqual(live_res["matched_events_count"], 1)
+
+        # 3. 互斥/缺失/非法参数与 UNC 路径拦截
+        for bad_args in (
+            ["vxace", "scout", str(self.game_dir)],
+            ["vxace", "scout", str(self.game_dir), "--map", "1", "--live"],
+            ["vxace", "scout", str(self.game_dir), "--map", "1", "--pid", "123"],
+            ["vxace", "scout", "--map", "1"],
+            ["vxace", "scout", str(self.game_dir), "--ce", "0"],
+            ["vxace", "scout", str(self.game_dir), "--ce", "abc"],
+        ):
+            code, out, err = self._run_cli([*bad_args, "--json"])
+            self.assertEqual(code, 1, (bad_args, out, err))
+            self.assertFalse(json.loads(out)["ok"])
+
+        with patch.object(Path, "resolve", side_effect=AssertionError("must not resolve UNC")):
+            code, out, err = self._run_cli(
+                ["vxace", "scout", r"\\attacker.invalid\share\game", "--map", "1", "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
+
+    def test_vxace_doctor_cli_text_json_live_discovery_and_guards(self) -> None:
+        from jizai_rpg import vxace_live
+
+        _build_synthetic_map_files(self.data_dir)
+        # 构造一个最小 32 位 PE（未开启 LAA，Characteristics=0x0102）和 errors.txt
+        dos_hdr = bytearray(64)
+        dos_hdr[0:2] = b"MZ"
+        struct.pack_into("<I", dos_hdr, 0x3C, 64)
+        pe_hdr = b"PE\x00\x00" + struct.pack("<HHIIIHH", 0x014C, 1, 0, 0, 0, 2, 0x0102) + struct.pack("<H", 0x010B)
+        (self.game_dir / "Game.exe").write_bytes(bytes(dos_hdr) + pe_hdr)
+        (self.game_dir / "errors.txt").write_text(
+            "Script 'Main' line 42: FiberError occurred.\n  dead fiber called\n",
+            encoding="utf-8",
+        )
+
+        # 1. --no-live 离线体检（文本 + --json + 引号与 Game.exe 回退 + --save）
+        code, txt_out, err = self._run_cli(
+            ["vxace", "doctor", f'"{self.game_dir / "Game.exe"}"', "--save", "Save01.rvdata2", "--no-live"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("VX Ace 运行体检", txt_out)
+        self.assertIn("未开启", txt_out)
+        self.assertIn("FiberError", txt_out)
+        self.assertIn("已跳过 (--no-live)", txt_out)
+
+        code, json_out, err = self._run_cli(
+            ["vxace", "doctor", str(self.game_dir), "--save", "Save01.rvdata2", "--no-live", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        rep = json.loads(json_out)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["summary_level"], "warn")
+        self.assertTrue(rep["laa"]["needs_laa_patch"])
+        self.assertEqual(rep["save_map"]["save_name"], "Save01.rvdata2")
+        self.assertTrue(rep["errors_log"]["exists"])
+        self.assertTrue(rep["live"]["skipped"])
+
+        # 2. 省略 game_dir 时自动从运行中进程只读解析目录（并可注入空进程探针）
+        with (
+            patch.object(
+                vxace_live,
+                "find_vxace_processes",
+                return_value=[
+                    {
+                        "pid": 8080,
+                        "name": "Game.exe",
+                        "game_dir": str(self.game_dir.resolve()),
+                        "resolved_game_dir": str(self.game_dir.resolve()),
+                        "via_symlink_wrapper": False,
+                    }
+                ],
+            ),
+            patch("jizai_rpg.vxace_doctor._default_windows_process_probe", return_value=[]),
+        ):
+            code, out, err = self._run_cli(["vxace", "doctor", "--json"])
+            self.assertEqual(code, 0, err)
+            auto_rep = json.loads(out)
+            self.assertEqual(auto_rep["game_dir"], str(self.game_dir.resolve()))
+            self.assertFalse(auto_rep["live"]["running"])
+
+        # 3. 安全与参数边界：--no-live 缺 game_dir、非法 --save、UNC 拦截
+        code, out, _ = self._run_cli(["vxace", "doctor", "--no-live", "--json"])
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+
+        code, out, _ = self._run_cli(
+            ["vxace", "doctor", str(self.game_dir), "--save", "../bad.rvdata2", "--no-live", "--json"]
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+
+        with patch.object(Path, "resolve", side_effect=AssertionError("must not resolve UNC")):
+            code, out, _ = self._run_cli(
+                ["vxace", "doctor", r"\\attacker.invalid\share\game", "--no-live", "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
+
 
 class TestCliUiEndToEnd(unittest.TestCase):
     def setUp(self) -> None:
@@ -534,7 +1285,13 @@ class TestCliUiEndToEnd(unittest.TestCase):
                 result_holder.append(rc)
 
         try:
-            with patch("jizaihou.bridges.web_ui._BUILTIN_UI_PLUGINS", ()):
+            with (
+                patch.dict(
+                    os.environ,
+                    {"JIZAIHOU_DISABLE_PLUGINS": "0", "JIZAIHOU_DISABLED_PLUGINS": ""},
+                ),
+                patch("jizaihou.bridges.web_ui._BUILTIN_UI_PLUGINS", ()),
+            ):
                 t = threading.Thread(target=_worker, daemon=True)
                 t.start()
                 deadline = time.monotonic() + 5.0
@@ -587,6 +1344,309 @@ raise SystemExit(cli.main(["ui", "--no-browser"]))
         self.assertIn("jizai-rpg vxace", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         self.assertNotIn("ResourceWarning", proc.stderr)
+
+
+class TestCliBackupCommands(unittest.TestCase):
+    """覆盖 `jizai-rpg backup status|config|run|list|restore|watch` 端到端链路与安全边界。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.home_dir = self.root / "jizai_home"
+
+        # VX Ace 夹具
+        self.vx_dir = self.root / "VxBackupGame"
+        _build_synthetic_database(self.vx_dir / "Data")
+        (self.vx_dir / "Save").mkdir(parents=True, exist_ok=True)
+        self.vx_save1 = self.vx_dir / "Save" / "Save01.rvdata2"
+        self.vx_save1.write_bytes(_build_standard_save_bytes(gold=500, map_id=1, x=3, y=4))
+        self.vx_auto = self.vx_dir / "Save" / "AutoSave.rvdata2"
+        self.vx_auto.write_bytes(_build_standard_save_bytes(gold=600, map_id=1, x=4, y=5))
+
+        # MZ 夹具
+        self.mz_dir = self.root / "MzBackupGame"
+        (self.mz_dir / "data").mkdir(parents=True, exist_ok=True)
+        (self.mz_dir / "js").mkdir(parents=True, exist_ok=True)
+        (self.mz_dir / "save").mkdir(parents=True, exist_ok=True)
+        (self.mz_dir / "data" / "System.json").write_text(
+            json.dumps({"gameTitle": "MZ自动备份测试"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (self.mz_dir / "js" / "rmmz_core.js").write_text("// rmmz\n", encoding="utf-8")
+        self.mz_save1 = self.mz_dir / "save" / "file1.rmmzsave"
+        self.mz_save1.write_bytes(b"MZ_SAVE_V1_DATA")
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            code = rpg_cli.main(argv)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_backup_status_config_run_list_restore_vxace_and_mz(self) -> None:
+        home_arg = ["--home", str(self.home_dir)]
+
+        # 1. status 默认关闭、零写盘（文本 & JSON）
+        code, out, err = self._run_cli(["backup", "status", str(self.vx_dir), *home_arg])
+        self.assertEqual(code, 0, err)
+        self.assertIn("已关闭（默认）", out)
+        self.assertFalse(self.home_dir.exists())
+
+        code, out, err = self._run_cli(["backup", "status", str(self.vx_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        st0 = json.loads(out)
+        self.assertTrue(st0["ok"])
+        self.assertFalse(st0["enabled"])
+        self.assertEqual(st0["engine"], "vxace")
+        self.assertEqual(st0["save_count"], 2)
+        self.assertFalse((self.home_dir / "rpg_auto_backup.json").exists())
+
+        # 2. config --enable + 自定义配额 + 持久化至 <home>/rpg_auto_backup.json
+        code, out, err = self._run_cli(
+            [
+                "backup",
+                "config",
+                str(self.vx_dir),
+                *home_arg,
+                "--enable",
+                "--interval",
+                "2",
+                "--max-snapshots",
+                "12",
+                "--max-total-mb",
+                "64",
+                "--no-include-autosave",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        cfg1 = json.loads(out)
+        self.assertTrue(cfg1["enabled"])
+        self.assertEqual(cfg1["policy"]["interval_sec"], 2.0)
+        self.assertEqual(cfg1["policy"]["max_snapshots"], 12)
+        self.assertEqual(cfg1["policy"]["max_total_mb"], 64)
+        self.assertFalse(cfg1["policy"]["include_autosave"])
+        self.assertTrue((self.home_dir / "rpg_auto_backup.json").is_file())
+
+        # 再用 --disable 关闭
+        code, out, err = self._run_cli(
+            ["backup", "config", str(self.vx_dir), *home_arg, "--disable", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["enabled"])
+
+        # 3. run 手动快照（遵从 include_autosave=False 仅快照 Save01；二次运行去重跳过）
+        code, out, err = self._run_cli(["backup", "run", str(self.vx_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        run1 = json.loads(out)
+        self.assertEqual(run1["created_count"], 1)
+        self.assertEqual(run1["created"][0]["save_name"], "Save01.rvdata2")
+        snap_id = run1["created"][0]["snapshot_id"]
+        self.assertFalse((self.vx_dir / "_versions").exists())
+        self.assertFalse((self.vx_dir / "Save" / "_versions").exists())
+
+        code, out, err = self._run_cli(["backup", "run", str(self.vx_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["created_count"], 0)
+
+        # 4. list（文本 & JSON & --save 筛选）
+        code, out, err = self._run_cli(
+            ["backup", "list", str(self.vx_dir), *home_arg, "--save", "Save01.rvdata2"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(snap_id, out)
+
+        code, out, err = self._run_cli(
+            ["backup", "list", str(self.vx_dir), *home_arg, "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        lst = json.loads(out)
+        self.assertEqual(lst["count"], 1)
+        self.assertEqual(lst["snapshots"][0]["snapshot_id"], snap_id)
+
+        # 5. 修改存档后 restore：默认干跑(--dry-run)不写盘，--apply 才写盘并留 pre_restore
+        orig_bytes = self.vx_save1.read_bytes()
+        mutated_bytes = _build_standard_save_bytes(gold=99999, map_id=1, x=3, y=4)
+        self.vx_save1.write_bytes(mutated_bytes)
+
+        code, out, err = self._run_cli(
+            ["backup", "restore", str(self.vx_dir), snap_id, *home_arg, "--dry-run", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        dry_res = json.loads(out)
+        self.assertTrue(dry_res["dry_run"])
+        self.assertFalse(dry_res["restored"])
+        self.assertEqual(self.vx_save1.read_bytes(), mutated_bytes)
+
+        code, out, err = self._run_cli(
+            ["backup", "restore", str(self.vx_dir), snap_id, *home_arg, "--apply", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        app_res = json.loads(out)
+        self.assertFalse(app_res["dry_run"])
+        self.assertTrue(app_res["restored"])
+        self.assertIsNotNone(app_res["pre_restore_snapshot_id"])
+        self.assertEqual(self.vx_save1.read_bytes(), orig_bytes)
+
+        # 6. MZ 目录端到端 run -> modify -> restore --apply（支持带引号路径与子目录回退）
+        mz_orig = self.mz_save1.read_bytes()
+        code, out, err = self._run_cli(
+            ["backup", "run", f'"{self.mz_dir / "save"}"', *home_arg, "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        mz_run = json.loads(out)
+        self.assertEqual(mz_run["engine"], "mz")
+        self.assertEqual(mz_run["created_count"], 1)
+        mz_snap_id = mz_run["created"][0]["snapshot_id"]
+
+        self.mz_save1.write_bytes(b"MZ_SAVE_V2_MODIFIED")
+        code, out, err = self._run_cli(
+            ["backup", "restore", str(self.mz_dir), mz_snap_id, *home_arg, "--apply"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("已恢复", out)
+        self.assertEqual(self.mz_save1.read_bytes(), mz_orig)
+
+    def test_backup_watch_and_security_guards(self) -> None:
+        home_arg = ["--home", str(self.home_dir)]
+
+        # 1. 未启用且未传 --enable 时 watch 拒绝默认启动（强制默认关闭原则）
+        code, out, err = self._run_cli(
+            ["backup", "watch", str(self.mz_dir), *home_arg, "--json"]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out).get("code"), "auto_backup_disabled")
+
+        # 2. watch --once 单次扫描即退出
+        code, out, err = self._run_cli(
+            ["backup", "watch", str(self.mz_dir), *home_arg, "--once", "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        once_res = json.loads(out)
+        self.assertEqual(once_res["mode"], "once")
+        self.assertEqual(once_res["created_count"], 1)
+
+        # 3. watch --enable --duration 0.35 真实守护捕获变动后干净停机（零 ResourceWarning）
+        self.mz_save1.write_bytes(b"MZ_WATCH_NEW_CONTENT")
+        code, out, err = self._run_cli(
+            [
+                "backup",
+                "watch",
+                str(self.mz_dir),
+                *home_arg,
+                "--enable",
+                "--interval",
+                "1",
+                "--duration",
+                "0.35",
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        w_res = json.loads(out)
+        self.assertEqual(w_res["mode"], "watch")
+        self.assertFalse(w_res["watcher_running"])
+        self.assertGreaterEqual(w_res["snapshot_count"], 2)
+
+        # 4. 安全边界：UNC 路径不触碰 resolve；--backup-root 位于 game_dir 内被拒绝
+        with patch.object(Path, "resolve", side_effect=AssertionError("must not resolve UNC")):
+            code, out, err = self._run_cli(
+                ["backup", "status", r"\\attacker.invalid\share\game", "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
+
+        code, out, err = self._run_cli(
+            [
+                "backup",
+                "run",
+                str(self.mz_dir),
+                "--backup-root",
+                str(self.mz_dir / "_versions"),
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out).get("code"), "invalid_backup_root")
+
+    def test_backup_diff_cli_vxace_semantic_mz_meta_and_guards(self) -> None:
+        home_arg = ["--home", str(self.home_dir)]
+
+        # 1. VX Ace: 拍摄快照 A -> 修改金币与坐标 -> diff A vs 当前（文本 & JSON）-> 拍快照 B -> diff A vs B
+        code, out, err = self._run_cli(["backup", "run", str(self.vx_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        snap_a = next(
+            s["snapshot_id"] for s in json.loads(out)["created"] if s["save_name"] == "Save01.rvdata2"
+        )
+
+        self.vx_save1.write_bytes(_build_standard_save_bytes(gold=2500, map_id=12, x=9, y=8))
+        code, txt_out, err = self._run_cli(["backup", "diff", str(self.vx_dir), snap_a, *home_arg])
+        self.assertEqual(code, 0, err)
+        self.assertIn("快照对比 [vxace]", txt_out)
+        self.assertIn("金币: 500 -> 2500 (+2000)", txt_out)
+
+        code, json_out, err = self._run_cli(
+            ["backup", "diff", str(self.vx_dir), snap_a, *home_arg, "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        diff_cur = json.loads(json_out)
+        self.assertEqual(diff_cur["mode"], "snapshot_vs_current")
+        self.assertTrue(diff_cur["semantic_available"])
+        self.assertEqual(diff_cur["gold_delta"], 2000)
+
+        code, out, err = self._run_cli(["backup", "run", str(self.vx_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        snap_b = next(
+            s["snapshot_id"] for s in json.loads(out)["created"] if s["save_name"] == "Save01.rvdata2"
+        )
+        code, json_ab, err = self._run_cli(
+            ["backup", "diff", str(self.vx_dir), snap_a, snap_b, "--max-changes", "50", *home_arg, "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        diff_ab = json.loads(json_ab)
+        self.assertEqual(diff_ab["mode"], "snapshot_vs_snapshot")
+        self.assertEqual(diff_ab["gold_delta"], 2000)
+
+        # 2. MZ: 元信息对比（文本 & JSON）
+        code, out, err = self._run_cli(["backup", "run", str(self.mz_dir), *home_arg, "--json"])
+        self.assertEqual(code, 0, err)
+        mz_snap = json.loads(out)["created"][0]["snapshot_id"]
+        self.mz_save1.write_bytes(b"MZ_SAVE_V2_DIFF_LONGER_PAYLOAD")
+
+        code, mz_txt, err = self._run_cli(["backup", "diff", str(self.mz_dir), mz_snap, *home_arg])
+        self.assertEqual(code, 0, err)
+        self.assertIn("快照对比 [mz]", mz_txt)
+        self.assertIn("元信息对比", mz_txt)
+
+        code, mz_json, err = self._run_cli(
+            ["backup", "diff", str(self.mz_dir), mz_snap, *home_arg, "--json"]
+        )
+        self.assertEqual(code, 0, err)
+        mz_diff = json.loads(mz_json)
+        self.assertFalse(mz_diff["semantic_available"])
+        self.assertFalse(mz_diff["same_bytes"])
+        self.assertGreater(mz_diff["size_delta"], 0)
+
+        # 3. 异常参数与安全边界
+        code, out, _ = self._run_cli(
+            ["backup", "diff", str(self.vx_dir), "20990101_missing", *home_arg, "--json"]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out).get("code"), "snapshot_not_found")
+
+        code, out, _ = self._run_cli(
+            ["backup", "diff", str(self.vx_dir), snap_a, "--max-changes", "0", *home_arg, "--json"]
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+
+        with patch.object(Path, "resolve", side_effect=AssertionError("must not resolve UNC")):
+            code, out, _ = self._run_cli(
+                ["backup", "diff", r"\\attacker.invalid\share\game", snap_a, *home_arg, "--json"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("unc", json.loads(out)["error"].lower())
 
 
 if __name__ == "__main__":
