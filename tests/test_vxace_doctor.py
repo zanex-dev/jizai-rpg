@@ -710,7 +710,7 @@ class TestDiagnoseSaveMapAndLive(unittest.TestCase):
 
     def test_live_laa_threshold_matching_and_root_or_no_save_fallbacks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve(strict=True)
             game = base / "game_root_layout"
             game.mkdir()
             # 无 Data/ 仅加密包 + 根目录存档（带运行态 Game_Map.@events）+ 损坏 Game.exe

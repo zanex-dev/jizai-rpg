@@ -1203,7 +1203,7 @@ class TestVxAceLive(unittest.TestCase):
         from jizai_rpg.vxace_live import resolve_process_game_dir, resolve_readonly_game_dir
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve(strict=True)
             real_game = root / "RealGame"
             _write_test_map_data(real_game)
             (real_game / "Game.exe").write_bytes(b"MZ_FAKE")
@@ -1252,9 +1252,10 @@ class TestVxAceLive(unittest.TestCase):
                     return (real_game / "Data").resolve()
                 return orig_resolve(self_p, *args, **kwargs)  # type: ignore[arg-type]
 
+            link_prefix = "\\\\?\\" if os.name == "nt" else ""
             with (
                 patch.object(vxace_live_mod, "_is_link_or_junction", side_effect=_fake_is_link),
-                patch.object(os, "readlink", return_value=f"\\\\?\\{real_game / 'Data'}"),
+                patch.object(os, "readlink", return_value=link_prefix + str(real_game / "Data")),
                 patch.object(Path, "resolve", _fake_resolve),
             ):
                 wrapped = resolve_readonly_game_dir(wrapper / "Game.exe")

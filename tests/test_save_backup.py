@@ -678,7 +678,7 @@ class TestSafeRestoreAndIntegrity(unittest.TestCase):
 
     def test_restore_blocks_corrupt_sha256_invalid_marshal_and_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve(strict=True)
             game = base / "vxace"
             save_dir = _create_vxace_game(game, save_in_root=False)
             backups = base / "backups"
@@ -1157,7 +1157,7 @@ class TestDiffSnapshots(unittest.TestCase):
 
     def test_diff_snapshots_rejects_invalid_ids_tampering_and_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve(strict=True)
             game = base / "vxace"
             save_dir = _create_vxace_game(game, save_in_root=False)
             backups = base / "backups"
