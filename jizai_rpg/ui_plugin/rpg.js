@@ -247,7 +247,7 @@ function mountPanel(ctx, container) {
   let activeMode = 'vxace';
   let activeTab = 'quick';
   let dryRunMode = false;
-  let pluginVersion = '0.1.0';
+  let pluginVersion = '0.2.0';
 
   let armToken = '';
   let armUntil = 0;
@@ -1738,7 +1738,7 @@ function mountPanel(ctx, container) {
     const stamp = ++gen;
     const res = await apiGet(RPG_API.STATUS);
     if (disposed || stamp !== gen) return;
-    pluginVersion = String(res.version || res.plugin_version || pluginVersion || '0.1.0');
+    pluginVersion = String(res.version || res.plugin_version || pluginVersion || '0.2.0');
 
     const vx = res.vxace || {};
     const mv = res.mvmz || {};

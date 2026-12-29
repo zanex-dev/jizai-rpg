@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/zanex-dev/jizai-rpg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zanex-dev/jizai-rpg/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="pyproject.toml"><img alt="Version 0.1.0" src="https://img.shields.io/badge/Version-0.1.0-38bdf8?style=flat-square" /></a>
+  <a href="pyproject.toml"><img alt="Version 0.2.0" src="https://img.shields.io/badge/Version-0.2.0-38bdf8?style=flat-square" /></a>
   <a href="pyproject.toml"><img alt="Python 3.15+ (0 deps)" src="https://img.shields.io/badge/Python-3.15%2B%20(0%20deps)-3776AB?style=flat-square&logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: PolyForm NC 1.0" src="https://img.shields.io/badge/License-PolyForm%20NC%201.0-e11d48?style=flat-square" /></a>
   <img alt="Loopback Only" src="https://img.shields.io/badge/Network-127.0.0.1%20only-059669?style=flat-square" />
@@ -77,7 +77,7 @@ python3 -m venv .venv
 
 ## VX Ace 命令行参考
 
-离线使用 VX Ace 命令只需安装 `jizai-rpg`。`vxace live` 和 `vxace scout --live` 需要 Windows 和支持 `NativeProcessSlot.scan_struct` 的 `jizaihou`，可按上文安装。以下命令假定虚拟环境已激活，或将 `jizai-rpg` 换成上面对应的完整程序路径。把示例路径和存档文件名换成自己的。`wash` 和 `mute` 默认只预览，**加 `--apply` 就会写入文件**。`Data/DataEx.rvdata2` 超过 16 MiB 时默认跳过缓存同步，只有指定 `--sync-dataex` 才会同步。
+离线使用 VX Ace 命令只需安装 `jizai-rpg`。`vxace live` 和 `vxace scout --live` 需要 Windows 和 `jizaihou` v0.11.0 或更高版本。两个命令都依赖 `NativeProcessSlot.scan_struct`。以下命令假定虚拟环境已激活，或将 `jizai-rpg` 换成上面对应的完整程序路径。把示例路径和存档文件名换成自己的。`wash` 和 `mute` 默认只预览，**加 `--apply` 就会写入文件**。`Data/DataEx.rvdata2` 超过 16 MiB 时默认跳过缓存同步，只有指定 `--sync-dataex` 才会同步。
 
 ```bash
 # 查看游戏目录摘要、DataEx 缓存与存档列表（支持 --json）

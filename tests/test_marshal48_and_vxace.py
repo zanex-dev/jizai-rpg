@@ -397,7 +397,7 @@ def _build_modded_item_list_save_bytes() -> bytes:
 
 class TestMarshal48(unittest.TestCase):
     def test_package_exports_version_and_core_symbols(self) -> None:
-        self.assertEqual(jizai_rpg.__version__, "0.1.0")
+        self.assertEqual(jizai_rpg.__version__, "0.2.0")
         self.assertIs(jizai_rpg.MarshalReader, MarshalReader)
         self.assertIs(jizai_rpg.VxAceWorkspace, VxAceWorkspace)
 

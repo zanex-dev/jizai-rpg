@@ -4,13 +4,15 @@
 
 ## [Unreleased]
 
-### 2026-12-29 · VX Ace routes and diagnostics, save snapshots for all three engines
+## [0.2.0] - 2026-12-29
+
+### VX Ace routes and diagnostics, save snapshots for all three engines
 
 #### Find a route or check an event in VX Ace
 
 - In **地图与对比** (Map and comparison), enter a map ID and starting coordinates to find reachable exits and the shortest walking routes. `jizai-rpg vxace map` also reads projects that split maps across folders beyond ID 999.
 - Use `jizai-rpg vxace scout` to search dialogue and choices across connected maps. Add `--save auto` to check event conditions against the latest save. Common events load only when you request them with `--ce`.
-- On Windows, `jizai-rpg vxace live` reads the current map, coordinates, gold and step count from a running 32-bit VX Ace game. Use `scout --live` to start there. Both use read-only access and require a [Jizaihou build](https://github.com/zanex-dev/jizaihou) with `NativeProcessSlot.scan_struct`.
+- On Windows, `jizai-rpg vxace live` reads the current map, coordinates, gold and step count from a running 32-bit VX Ace game. Use `scout --live` to start there. Both commands use read-only access and require `NativeProcessSlot.scan_struct` from [Jizaihou](https://github.com/zanex-dev/jizaihou) v0.11.0 or later.
 - Open **高级与开关 → 运行体检** (Advanced → Diagnostics) or run `jizai-rpg vxace doctor` to check the executable’s large-address flag, save size, map events and `errors.txt`. Windows users can also check memory and handle counts. For an offline report, supply the game folder and `--no-live`.
 
 #### Back up VX Ace, MV and MZ saves

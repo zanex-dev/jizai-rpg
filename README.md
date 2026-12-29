@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/zanex-dev/jizai-rpg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zanex-dev/jizai-rpg/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="pyproject.toml"><img alt="Version 0.1.0" src="https://img.shields.io/badge/Version-0.1.0-38bdf8?style=flat-square" /></a>
+  <a href="pyproject.toml"><img alt="Version 0.2.0" src="https://img.shields.io/badge/Version-0.2.0-38bdf8?style=flat-square" /></a>
   <a href="pyproject.toml"><img alt="Python 3.15+ (0 deps)" src="https://img.shields.io/badge/Python-3.15%2B%20(0%20deps)-3776AB?style=flat-square&logo=python&logoColor=white" /></a>
   <a href="LICENSE"><img alt="License: PolyForm NC 1.0" src="https://img.shields.io/badge/License-PolyForm%20NC%201.0-e11d48?style=flat-square" /></a>
   <img alt="Loopback Only" src="https://img.shields.io/badge/Network-127.0.0.1%20only-059669?style=flat-square" />
@@ -77,7 +77,7 @@ Leave game selection to me and keep all game and save files untouched.
 
 ## VX Ace command reference
 
-The offline VX Ace commands need only `jizai-rpg`. For `vxace live` and `vxace scout --live`, use Windows and install `jizaihou` with `NativeProcessSlot.scan_struct` as described above. Activate the virtual environment or use the full executable path from above. Substitute your own game folder and save filenames. The `wash` and `mute` commands preview changes by default. **Adding `--apply` writes files.** A `Data/DataEx.rvdata2` cache over 16 MiB is skipped unless you specify `--sync-dataex`.
+The offline VX Ace commands need only `jizai-rpg`. For `vxace live` and `vxace scout --live`, use Windows and install `jizaihou` v0.11.0 or later. Both commands require `NativeProcessSlot.scan_struct`. Activate the virtual environment or use the full executable path from above. Substitute your own game folder and save filenames. The `wash` and `mute` commands preview changes by default. **Adding `--apply` writes files.** A `Data/DataEx.rvdata2` cache over 16 MiB is skipped unless you specify `--sync-dataex`.
 
 ```bash
 # Workspace, DataEx.rvdata2 cache, and save list summary (supports --json)

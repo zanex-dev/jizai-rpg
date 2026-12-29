@@ -1,4 +1,4 @@
-# AGENTS.md — jizai-rpg (`v0.1.0`)
+# AGENTS.md — jizai-rpg (`v0.2.0`)
 
 - **Runtime**: Python `>= 3.15` pure standard library (`dependencies = []`); integrates optionally with `jizaihou` when mounted into `JizaiWebWorkbench`.
 - **Testing**: `python -B -W error::ResourceWarning -m unittest discover -s tests -v` (zero `ResourceWarning`, zero real desktop input, zero live game writes).
